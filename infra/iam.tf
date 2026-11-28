@@ -44,16 +44,17 @@ resource "oci_identity_dynamic_group" "app" {
   matching_rule  = "ALL {instance.compartment.id = '${local.compartment_id}', tag.${oci_identity_tag_namespace.app.name}.${oci_identity_tag.role.name}.value = 'app'}"
 }
 
-# The app VM may add dumps and read them back (restore), nothing else: no
-# delete and no overwrite, so a compromised app VM can't wipe the backups.
+# The app VM may add dumps and list them (name, size, time), nothing else:
+# no read, so a compromised app VM can't download past dumps (history it no
+# longer has, deleted accounts); no delete or overwrite, so it can't wipe
+# them. Restores download from the operator's laptop instead (restore.yml).
 # Ageing out is the lifecycle rule's job.
 resource "oci_identity_policy" "backups" {
   compartment_id = local.compartment_id
   name           = "${var.app_name}-backups"
-  description    = "The app VM writes and reads database dumps in ${oci_objectstorage_bucket.backups.name}"
+  description    = "The app VM adds and lists database dumps in ${oci_objectstorage_bucket.backups.name}"
   statements = [
-    "Allow dynamic-group ${oci_identity_dynamic_group.app.name} to read buckets in compartment id ${local.compartment_id} where target.bucket.name = '${oci_objectstorage_bucket.backups.name}'",
-    "Allow dynamic-group ${oci_identity_dynamic_group.app.name} to manage objects in compartment id ${local.compartment_id} where all {target.bucket.name = '${oci_objectstorage_bucket.backups.name}', any {request.permission = 'OBJECT_CREATE', request.permission = 'OBJECT_INSPECT', request.permission = 'OBJECT_READ'}}",
+    "Allow dynamic-group ${oci_identity_dynamic_group.app.name} to manage objects in compartment id ${local.compartment_id} where all {target.bucket.name = '${oci_objectstorage_bucket.backups.name}', any {request.permission = 'OBJECT_CREATE', request.permission = 'OBJECT_INSPECT'}}",
   ]
 }
 

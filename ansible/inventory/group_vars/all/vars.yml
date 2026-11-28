@@ -35,6 +35,16 @@ pg_conf_dir: /etc/postgresql/{{ pg_version }}/main
 db_password: "{{ vault_db_password }}"
 jwt_secret: "{{ vault_jwt_secret }}"
 
+# Off-site backups: the bucket from infra/ (`tofu output backup_bucket`),
+# written by mainapp (offsite_backup role), read by restore.yml from the
+# laptop. The bucket deletes dumps after 14 days.
+offsite_backup_namespace: frzenmqebwjr
+offsite_backup_bucket: overlift-backups
+offsite_backup_prefix: db/
+# OCI CLI profile on the laptop for restore.yml (session token:
+# oci session authenticate --profile-name DEFAULT --region eu-frankfurt-1)
+restore_oci_profile: DEFAULT
+
 # OS
 timezone: Etc/UTC
 # Whether the host can reach the Ubuntu archive. main-db cannot (no public IP),

@@ -34,5 +34,16 @@ hurl_sha256:   # per ansible_facts.architecture
 # ships (libxml2.so.16). true: install the distro's hurl package instead.
 hurl_from_archive: false
 
+# offsite_backup role: nightly pg_dump into the bucket (all/vars.yml). The
+# VM gets add-and-list access through its tag overlift.role = app.
+offsite_backup_enabled: true
+# Hour (UTC): an hour after main-db's backup_hour, so the copies differ.
+offsite_backup_hour: 4
+# verify fails when the newest dump in the bucket is older than this.
+offsite_backup_max_age_hours: 26
+# The OCI CLI, pinned, in its own virtual environment (Ubuntu has no package).
+oci_cli_version: 3.97.1
+oci_cli_dir: /opt/oci-cli
+
 # deploy_release role
 deploy_release_keep: 5

@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Nightly {{ app_name }} off-site database backup
+
+[Timer]
+OnCalendar=*-*-* {{ '%02d' | format(offsite_backup_hour | int) }}:00:00 UTC
+# Catch up a run missed while the VM was off.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

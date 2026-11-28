@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# Off-site copy of {{ db_name }}: pg_dump over the app's own connection, checked,
+# then uploaded to Object Storage as this VM (instance principal).
+# Run by {{ app_name }}-offsite-backup.service; by hand:
+#   sudo systemctl start {{ app_name }}-offsite-backup.service
+set -euo pipefail
+
+: "${PGPASSWORD:?no database credentials (EnvironmentFile {{ offsite_backup_env_file }})}"
+
+bin=/usr/lib/postgresql/{{ pg_version }}/bin
+oci() { {{ oci_cli_dir }}/bin/oci --auth instance_principal "$@"; }
+name="{{ offsite_backup_prefix }}{{ db_name }}-$(date -u +%Y%m%dT%H%M%SZ).dump"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+dump="$tmp/db.dump"
+
+"$bin/pg_dump" --format=custom --file="$dump"
+# A truncated or garbled archive fails here, before it replaces anything.
+"$bin/pg_restore" --list "$dump" >/dev/null
+size=$(stat -c %s "$dump")
+
+# The bucket policy allows no overwrite or delete; --no-overwrite says so up front.
+oci os object put --namespace {{ offsite_backup_namespace }} --bucket-name {{ offsite_backup_bucket }} \
+  --name "$name" --file "$dump" --no-overwrite --no-multipart >/dev/null
+
+# head is metadata only (OBJECT_INSPECT); this VM may not read contents.
+stored=$(oci os object head --namespace {{ offsite_backup_namespace }} --bucket-name {{ offsite_backup_bucket }} \
+  --name "$name" --query '"content-length"' --raw-output)
+if [ "$stored" != "$size" ]; then
+  echo "size mismatch for $name: dumped $size bytes, bucket has $stored" >&2
+  exit 1
+fi
+echo "uploaded $name ($size bytes)"

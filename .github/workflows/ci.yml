@@ -179,10 +179,10 @@ jobs:
 
       # The vault is not decrypted in CI: neither step needs the secrets.
       - name: Syntax check
-        run: ansible-playbook site.yml --syntax-check
+        run: ansible-playbook site.yml restore.yml --syntax-check
 
       - name: ansible-lint
-        run: ansible-lint site.yml
+        run: ansible-lint site.yml restore.yml
 
   # Tags every green push to master with the next semver, so releases are
   # named v1.4.0 instead of a commit hash (the deploy playbook names

@@ -1,0 +1,24 @@
+# {{ ansible_managed }}
+[Unit]
+Description={{ app_name }} off-site database backup to OCI Object Storage
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile={{ offsite_backup_env_file }}
+ExecStart=/usr/local/bin/{{ app_name }}-offsite-backup.sh
+# A throwaway user with no access to anything else on the machine; it only
+# needs the network (database, metadata service, Object Storage) and /tmp.
+DynamicUser=yes
+PrivateTmp=yes
+Environment=HOME=/tmp
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

@@ -11,12 +11,13 @@ backups), then runs smoke tests. It replaces the scripts in `../deploy/` and
 ansible/
   ansible.cfg                 inventory path, roles_path, pipelining, ssh options
   site.yml                    single entry point
+  restore.yml                 restore the newest off-site dump (test or real)
   requirements.yml            collections: ansible.posix, community.postgresql, community.general
   inventory/
     hosts.yml                 groups app (mainapp) and db (main-db, via mainapp)
     group_vars/all/vars.yml   accounts, groups, app name, private IPs, timezone
     group_vars/all/vault.yml  ENCRYPTED: vault_db_password, vault_jwt_secret
-    group_vars/app.yml        firewall rules, package versions, release retention
+    group_vars/app.yml        firewall rules, package versions, release retention, off-site bucket
     group_vars/db.yml         firewall rule, listen_addresses, backup settings
   files/keys/*.pub            public halves only: admin (per machine) and deploy bot
   roles/                      one role per piece of the old setup (table below)
@@ -38,6 +39,7 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 | `backup` | db | `setup-fs.sh db` |
 | `nginx` | app | manual install + site from `setup-fs.sh app` (`nginx -t` before reload); HTTPS with a Let's Encrypt certificate (certbot) |
 | `app` | app | `setup-fs.sh app` + `enable-service.sh` |
+| `offsite_backup` | app | new: nightly `pg_dump` to OCI Object Storage (`infra/`), systemd timer |
 | `deploy_release` | app | `local/scripts/push-release.sh` + `activate-release.sh` (+ keep last 5) |
 | `acl` | all | `setup-perms.sh` (runs last in each play) |
 | `bootstrap_cleanup` | all | SIS #3 §6: remove the `ubuntu` login |
@@ -118,7 +120,11 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 ansible-playbook site.yml --ask-vault-pass --tags verify       # smoke tests only
 ansible-playbook site.yml --ask-vault-pass --tags deploy       # build + deploy the current commit
 ansible-playbook site.yml --ask-vault-pass --check --diff      # dry run
-ansible-playbook site.yml --syntax-check && ansible-lint site.yml
+ansible-playbook site.yml restore.yml --syntax-check && ansible-lint site.yml restore.yml
+
+ansible-playbook restore.yml --ask-vault-pass                  # restore test of the newest off-site dump (needs a valid OCI session)
+ansible-playbook restore.yml --ask-vault-pass -e restore_target=appdb   # real restore (empty appdb only)
+ssh mainapp sudo systemctl start tsis1linux-offsite-backup.service      # off-site backup now
 ```
 
 ## Design notes
@@ -160,5 +166,21 @@ ansible-playbook site.yml --syntax-check && ansible-lint site.yml
   deploy the GitHub Actions artifact instead:
   `gh run download <run-id> -n tsis1linux-<sha> -D /tmp/rel` and
   `-e deploy_release_binary=/tmp/rel/tsis1linux -e deploy_release_version=<sha>`.
+- **Off-site backups.** main-db has no public IP, and this tenancy allows no
+  service or NAT gateway, so it can't reach Object Storage. mainapp makes the
+  off-site copy instead: `pg_dump` (the server's major version, so main-db's
+  `pg_restore` can read it) over its own database connection, checked with
+  `pg_restore --list`, uploaded as the VM itself (instance principal: the
+  `overlift-app` dynamic group matches the tag `overlift.role = app`; no key
+  on the VM). The bucket policy lets mainapp add and list dumps only: it
+  can't read, delete or overwrite them, so a compromised mainapp gets neither
+  past dumps nor a way to wipe them. A lifecycle rule deletes them after 14 days.
+  The service runs as a `DynamicUser` with its own credentials file (no
+  JWT secret). main-db's local nightly dump stays as the second copy.
+  `restore.yml` downloads on the laptop with your own OCI session (main-db
+  can't reach the bucket, mainapp may not read it) and copies the dump to
+  main-db; it picks the newest by upload time, which the uploader can't fake. `verify` checks the newest
+  off-site dump is under 26 hours old. The bucket, IAM and tag are in `infra/`.
 - **Out of scope.** The VMs, VCN, security list and NSGs are created by hand in
-  the OCI console (no `oracle.oci` collection).
+  the OCI console (no `oracle.oci` collection); `infra/` (OpenTofu) holds the
+  backup bucket and its IAM so far.

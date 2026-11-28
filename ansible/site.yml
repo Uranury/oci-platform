@@ -39,6 +39,7 @@
     - { role: nginx, tags: [nginx] }
     - { role: app, tags: [app] }
     - { role: deploy_release, tags: [deploy] }
+    - { role: offsite_backup, tags: [offsite_backup], when: offsite_backup_enabled | bool }
     - { role: acl, tags: [acl] }
 
 - name: Remove the bootstrap login
