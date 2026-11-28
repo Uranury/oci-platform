@@ -36,3 +36,6 @@ web/dev-login.html
 
 # ansible-lint cache (collections it installs)
 ansible/.ansible/
+
+# Coursework brief (local copy)
+sis5.md
