@@ -32,9 +32,3 @@ variable "backup_retention_days" {
   description = "Off-site database dumps are deleted this many days after upload"
   default     = 30
 }
-
-variable "vcn_name" {
-  type        = string
-  description = "Display name of the existing VCN (read until the network is imported)"
-  default     = "vcn-20260918-1625"
-}

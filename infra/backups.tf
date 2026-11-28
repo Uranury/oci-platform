@@ -1,5 +1,5 @@
-# Off-site copies of the nightly pg_dump. The db VM uploads into the bucket as
-# itself (instance principal, see iam.tf); a lifecycle rule ages dumps out.
+# Off-site database dumps. The app VM uploads them as itself (instance
+# principal, see iam.tf for why it's the app VM); a lifecycle rule ages them out.
 #
 # The bucket and its data must outlive `tofu destroy` of the VMs, hence
 # prevent_destroy: to really delete it, remove that line on purpose first.
