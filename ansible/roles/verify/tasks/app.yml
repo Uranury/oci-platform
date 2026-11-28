@@ -124,3 +124,40 @@
     that: verify_psql.stdout == 'TLSv1.3'
     success_msg: "{{ verify_psql.stdout }}"
     fail_msg: "got '{{ verify_psql.stdout }}'"
+
+- name: Off-site backup checks
+  when: offsite_backup_enabled | default(false) | bool
+  block:
+    - name: "Off-site backup: the timer is enabled and running"
+      ansible.builtin.command: systemctl {{ item }} {{ app_name }}-offsite-backup.timer  # noqa: command-instead-of-module
+      changed_when: false
+      loop: [is-enabled, is-active]
+
+    # Also proves the instance principal works: the VM lists the bucket as itself.
+    - name: "Off-site backup: read the newest dump in the bucket"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        {{ oci_cli_dir }}/bin/oci --auth instance_principal os object list \
+          --namespace {{ offsite_backup_namespace }} --bucket-name {{ offsite_backup_bucket }} \
+          --prefix {{ offsite_backup_prefix }} --fields name,timeCreated --all \
+          | jq -r '[.data[]? | {name, created: ."time-created"}] | max_by(.created) // empty | "\(.created) \(.name)"'
+      args:
+        executable: /bin/bash
+      register: verify_offsite
+      changed_when: false
+
+    - name: "Off-site backup: the newest dump is recent enough"
+      vars:
+        verify_offsite_created: "{{ verify_offsite.stdout.split(' ')[0] if verify_offsite.stdout else '' }}"
+        verify_offsite_age_h: >-
+          {{ ((now(utc=true) - (verify_offsite_created[:19] | to_datetime('%Y-%m-%dT%H:%M:%S'))).total_seconds() / 3600) | round(1)
+             if verify_offsite_created else -1 }}
+      ansible.builtin.assert:
+        that:
+          - verify_offsite.stdout | length > 0
+          - verify_offsite_age_h | float <= offsite_backup_max_age_hours
+        success_msg: "{{ verify_offsite.stdout.split(' ')[1] | default('') }}, {{ verify_offsite_age_h }} h old"
+        fail_msg: >-
+          {{ ('newest is ' ~ verify_offsite.stdout ~ ', ' ~ verify_offsite_age_h ~ ' h old')
+             if verify_offsite.stdout else 'no dumps under ' ~ offsite_backup_prefix }};
+          run: sudo systemctl start {{ app_name }}-offsite-backup.service

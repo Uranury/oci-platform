@@ -29,6 +29,6 @@ variable "app_name" {
 
 variable "backup_retention_days" {
   type        = number
-  description = "Off-site database dumps are deleted this many days after upload"
-  default     = 30
+  description = "Off-site database dumps are deleted this many days after upload (the privacy notice promises about two weeks)"
+  default     = 14
 }

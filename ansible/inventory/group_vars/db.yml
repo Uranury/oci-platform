@@ -10,5 +10,5 @@ firewall_rules:
 
 pg_listen_addresses: "localhost, {{ db_private_ip }}"
 backup_dir: /var/backups/tsis1linux
-backup_hour: 3
+backup_hour: 0
 backup_keep_days: 7

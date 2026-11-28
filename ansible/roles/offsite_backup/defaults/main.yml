@@ -1,0 +1,6 @@
+---
+# The bucket, schedule and CLI version are in inventory/group_vars/app.yml,
+# because verify reads them too.
+
+# Database credentials for pg_dump only (not the API's whole env file).
+offsite_backup_env_file: /etc/{{ app_name }}/offsite-backup.env

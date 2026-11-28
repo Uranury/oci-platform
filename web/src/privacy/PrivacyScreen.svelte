@@ -68,7 +68,8 @@
     <h2 class="cap">Where it's kept</h2>
     <p>
       On servers rented from Oracle Cloud, reached over an encrypted (HTTPS) connection. The database is backed up every
-      night, and each backup is deleted after about a week.
+      night, to the database server and to Oracle Cloud's storage, and every backup is deleted within about two
+      weeks.
     </p>
   </section>
 
@@ -78,7 +79,7 @@
       <li><b>Take your history with you:</b> menu → Export history downloads your workouts as a spreadsheet file.</li>
       <li>
         <b>Delete your account:</b> menu → Delete account removes your account and everything in it straight away. It
-        leaves the last backups within about a week.
+        leaves the last backups within about two weeks.
       </li>
       <li><b>Questions,</b> or a copy of everything kept about you: ask the person who invited you to Overlift.</li>
     </ul>

@@ -1,0 +1,184 @@
+---
+# Restore the newest off-site dump (offsite_backup role) on main-db.
+# Needs a valid OCI session on this laptop (restore_oci_profile).
+#
+#   test (default): restore into a scratch database, compare it with the live
+#                   one, drop it. Changes nothing the app uses.
+#     ansible-playbook restore.yml --ask-vault-pass
+#   real:           restore into the app database, which must be empty (a
+#                   rebuilt main-db, before the API has started).
+#     ansible-playbook restore.yml --ask-vault-pass -e restore_target=appdb
+#   an older dump:  -e restore_object=db/appdb-20261128T040000Z.dump
+#
+# main-db can't reach the bucket, and mainapp may only add dumps, not read
+# them. So the laptop downloads the dump with your own OCI login (a valid
+# session for restore_oci_profile) into ansible/.build/ (gitignored) and
+# copies it to main-db; it is deleted from both afterwards.
+
+- name: Download the dump from the bucket
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    restore_local_dir: "{{ playbook_dir }}/.build/restore"
+    restore_oci: oci --auth security_token --profile {{ restore_oci_profile }}
+  tasks:
+    - name: Check the OCI session
+      ansible.builtin.command: oci session validate --profile {{ restore_oci_profile }}
+      environment:
+        OCI_CLI_AUTH: security_token
+      changed_when: false
+      register: restore_session
+      failed_when: restore_session.rc != 0 or 'Session is valid' not in (restore_session.stdout ~ restore_session.stderr)
+      # oci session validate asks to log in again when expired; no stdin here.
+
+    # By upload time, which OCI sets, not by name, which the uploader chooses:
+    # a dump planted with a far-future name can't make itself "newest".
+    - name: Find the newest dump
+      ansible.builtin.shell: |
+        set -euo pipefail
+        {{ restore_oci }} os object list \
+          --namespace {{ offsite_backup_namespace }} --bucket-name {{ offsite_backup_bucket }} \
+          --prefix {{ offsite_backup_prefix }} --fields name,timeCreated --all \
+          | jq -r '[.data[]?] | max_by(."time-created") | .name // empty'
+      args:
+        executable: /bin/bash
+      register: restore_newest
+      changed_when: false
+      when: restore_object is not defined
+
+    - name: Pick the dump
+      ansible.builtin.set_fact:
+        restore_object: "{{ restore_object | default(restore_newest.stdout) }}"
+
+    - name: Check that there is one
+      ansible.builtin.assert:
+        that: restore_object | length > 0
+        fail_msg: no dumps under {{ offsite_backup_prefix }} in {{ offsite_backup_bucket }}
+        success_msg: restoring {{ restore_object }}
+
+    - name: Create the local directory
+      ansible.builtin.file:
+        path: "{{ restore_local_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Download the dump
+      ansible.builtin.command: >-
+        {{ restore_oci }} os object get
+        --namespace {{ offsite_backup_namespace }} --bucket-name {{ offsite_backup_bucket }}
+        --name {{ restore_object }} --file {{ restore_local_dir }}/{{ restore_object | basename }}
+      changed_when: true
+
+- name: Restore on the database server
+  hosts: db
+  become: true
+  gather_facts: false
+  vars:
+    restore_target: "{{ app_name }}_offsite_restore_test"
+    restore_object: "{{ hostvars['localhost'].restore_object }}"
+    restore_local_file: "{{ playbook_dir }}/.build/restore/{{ restore_object | basename }}"
+    restore_is_real: "{{ restore_target == db_name }}"
+    restore_bin: /usr/lib/postgresql/{{ pg_version }}/bin
+  tasks:
+    - name: Restore, check, clean up
+      block:
+        - name: Make a temporary file for postgres
+          ansible.builtin.tempfile:
+            suffix: .dump
+          register: restore_db_tmp
+
+        - name: Copy the dump to main-db
+          ansible.builtin.copy:
+            src: "{{ restore_local_file }}"
+            dest: "{{ restore_db_tmp.path }}"
+            owner: postgres
+            group: postgres
+            mode: "0600"
+
+        - name: "Real restore: check that the app database is empty"
+          ansible.builtin.command: >-
+            psql -d {{ db_name }} -Atc
+            "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"
+          become: true
+          become_user: postgres
+          register: restore_existing
+          changed_when: false
+          failed_when: restore_existing.rc != 0 or restore_existing.stdout != '0'
+          when: restore_is_real | bool
+
+        # The real restore runs as postgres but creates everything as the app
+        # role (--role), so the API can migrate it later.
+        - name: Restore into {{ restore_target }}
+          ansible.builtin.shell: |
+            set -euo pipefail
+            {% if not restore_is_real | bool %}
+            dropdb --if-exists {{ restore_target }}
+            createdb {{ restore_target }}
+            {% endif %}
+            {{ restore_bin }}/pg_restore --exit-on-error --no-owner \
+              {{ '--role=' ~ db_user if restore_is_real | bool else '' }} \
+              --dbname={{ restore_target }} {{ restore_db_tmp.path }}
+          args:
+            executable: /bin/bash
+          become: true
+          become_user: postgres
+          changed_when: true
+
+        - name: Count rows in the restored and the live database
+          ansible.builtin.shell: |
+            set -euo pipefail
+            for db in {{ restore_target }} {{ db_name }}; do
+              psql -d "$db" -Atc "
+                SELECT string_agg(format('%s=%s', t, (xpath('/row/n/text()',
+                         query_to_xml(format('SELECT count(*) AS n FROM public.%I', t), false, true, '')))[1]), ' ' ORDER BY t)
+                FROM unnest(ARRAY(SELECT tablename::text FROM pg_tables WHERE schemaname = 'public')) AS t;
+                SELECT max(version) FROM public.schema_migrations;"
+            done
+          args:
+            executable: /bin/bash
+          become: true
+          become_user: postgres
+          register: restore_counts
+          changed_when: false
+
+        # Line 1-2: restored (rows, migration); line 3-4: live. The live
+        # database may have gained rows since the dump, so only the shape and
+        # the migration version must match exactly.
+        - name: Compare the restored copy with the live database
+          vars:
+            restore_rows: "{{ dict(restore_counts.stdout_lines[0].split(' ') | map('split', '=')) }}"
+            live_rows: "{{ dict(restore_counts.stdout_lines[2].split(' ') | map('split', '=')) }}"
+          ansible.builtin.assert:
+            that:
+              - restore_rows.keys() | sort == live_rows.keys() | sort
+              - restore_counts.stdout_lines[1] == restore_counts.stdout_lines[3]
+              - restore_rows.users | int > 0
+            success_msg: >-
+              {{ restore_object }} -> {{ restore_target }}: migration {{ restore_counts.stdout_lines[1] }};
+              {% for t in restore_rows | sort %}{{ t }} {{ restore_rows[t] }}/{{ live_rows[t] }}{{ ', ' if not loop.last }}{% endfor %}
+              (restored/live)
+            fail_msg: "restored: {{ restore_counts.stdout_lines[:2] }}; live: {{ restore_counts.stdout_lines[2:] }}"
+          when: not restore_is_real | bool
+
+      always:
+        - name: Drop the scratch database
+          ansible.builtin.command: dropdb --if-exists {{ restore_target }}
+          become: true
+          become_user: postgres
+          changed_when: false
+          when: not restore_is_real | bool
+
+        - name: Delete the dump from main-db
+          ansible.builtin.file:
+            path: "{{ restore_db_tmp.path }}"
+            state: absent
+          when: restore_db_tmp.path is defined
+
+        - name: Delete the dump from the laptop
+          ansible.builtin.file:
+            path: "{{ restore_local_file }}"
+            state: absent
+          delegate_to: localhost
+          become: false

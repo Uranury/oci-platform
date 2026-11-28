@@ -23,3 +23,6 @@ hurl_from_archive: true
 
 # No public domain points at the lab VM: plain HTTP, no certificate.
 tls_enabled: false
+
+# Off-site backups need an OCI instance principal: only the real mainapp has one.
+offsite_backup_enabled: false
