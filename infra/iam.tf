@@ -1,6 +1,12 @@
 # Who may touch the backup bucket.
 #
-# The db VM is recognised by a defined tag, not by its OCID: the OCID changes
+# The app VM makes the off-site copy: it runs pg_dump over its own database
+# connection and streams the result into the bucket. main-db can't do it
+# itself: it has no public IP, and this tenancy's limits allow neither a
+# service gateway nor a NAT gateway. The app VM already reads the whole
+# database through that connection, so this exposes nothing new.
+#
+# The app VM is recognised by a defined tag, not by its OCID: the OCID changes
 # every time the VM is recreated, the tag is set again by the instance's own
 # config. Freeform tags can't be used in dynamic-group rules, hence the
 # namespace. Tag namespaces are slow and awkward to delete in OCI, so they
@@ -31,23 +37,23 @@ resource "oci_identity_tag" "role" {
   }
 }
 
-resource "oci_identity_dynamic_group" "db" {
+resource "oci_identity_dynamic_group" "app" {
   compartment_id = var.tenancy_ocid
-  name           = "${var.app_name}-db"
-  description    = "The ${var.app_name} database VM"
-  matching_rule  = "ALL {instance.compartment.id = '${local.compartment_id}', tag.${oci_identity_tag_namespace.app.name}.${oci_identity_tag.role.name}.value = 'db'}"
+  name           = "${var.app_name}-app"
+  description    = "The ${var.app_name} application VM"
+  matching_rule  = "ALL {instance.compartment.id = '${local.compartment_id}', tag.${oci_identity_tag_namespace.app.name}.${oci_identity_tag.role.name}.value = 'app'}"
 }
 
-# The db VM may add dumps and read them back (restore), nothing else: no
-# delete and no overwrite, so a compromised VM can't wipe its own backups.
+# The app VM may add dumps and read them back (restore), nothing else: no
+# delete and no overwrite, so a compromised app VM can't wipe the backups.
 # Ageing out is the lifecycle rule's job.
-resource "oci_identity_policy" "db_backups" {
+resource "oci_identity_policy" "backups" {
   compartment_id = local.compartment_id
-  name           = "${var.app_name}-db-backups"
-  description    = "The db VM writes and reads its dumps in ${oci_objectstorage_bucket.backups.name}"
+  name           = "${var.app_name}-backups"
+  description    = "The app VM writes and reads database dumps in ${oci_objectstorage_bucket.backups.name}"
   statements = [
-    "Allow dynamic-group ${oci_identity_dynamic_group.db.name} to read buckets in compartment id ${local.compartment_id} where target.bucket.name = '${oci_objectstorage_bucket.backups.name}'",
-    "Allow dynamic-group ${oci_identity_dynamic_group.db.name} to manage objects in compartment id ${local.compartment_id} where all {target.bucket.name = '${oci_objectstorage_bucket.backups.name}', any {request.permission = 'OBJECT_CREATE', request.permission = 'OBJECT_INSPECT', request.permission = 'OBJECT_READ'}}",
+    "Allow dynamic-group ${oci_identity_dynamic_group.app.name} to read buckets in compartment id ${local.compartment_id} where target.bucket.name = '${oci_objectstorage_bucket.backups.name}'",
+    "Allow dynamic-group ${oci_identity_dynamic_group.app.name} to manage objects in compartment id ${local.compartment_id} where all {target.bucket.name = '${oci_objectstorage_bucket.backups.name}', any {request.permission = 'OBJECT_CREATE', request.permission = 'OBJECT_INSPECT', request.permission = 'OBJECT_READ'}}",
   ]
 }
 

@@ -11,7 +11,7 @@ output "backup_bucket" {
   }
 }
 
-output "db_role_tag" {
-  description = "Defined tag the db instance must carry to get bucket access"
-  value       = "${oci_identity_tag_namespace.app.name}.${oci_identity_tag.role.name} = db"
+output "backup_role_tag" {
+  description = "Defined tag the app instance must carry to get bucket access"
+  value       = "${oci_identity_tag_namespace.app.name}.${oci_identity_tag.role.name} = app"
 }
