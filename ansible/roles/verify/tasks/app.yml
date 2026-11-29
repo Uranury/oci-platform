@@ -125,6 +125,28 @@
     success_msg: "{{ verify_psql.stdout }}"
     fail_msg: "got '{{ verify_psql.stdout }}'"
 
+# A connection reset makes curl exit 7; a 200 means the user got through.
+- name: Metadata-service guard checks
+  vars:
+    verify_imds_curl: >-
+      curl -sf -o /dev/null --max-time 5 -H 'Authorization: Bearer Oracle'
+      http://169.254.169.254/opc/v2/instance/id
+  block:
+    - name: "Metadata guard: the table is loaded"
+      ansible.builtin.command: nft list table inet {{ imds_guard_table }}
+      changed_when: false
+
+    - name: "Metadata guard: the API's user is refused"
+      ansible.builtin.command: runuser -u {{ app_name }} -- {{ verify_imds_curl }}
+      register: verify_imds_api
+      changed_when: false
+      failed_when: verify_imds_api.rc != 7
+
+    - name: "Metadata guard: the backup user gets through"
+      ansible.builtin.command: runuser -u {{ offsite_backup_user }} -- {{ verify_imds_curl }}
+      changed_when: false
+      when: offsite_backup_enabled | default(false) | bool
+
 - name: Off-site backup checks
   when: offsite_backup_enabled | default(false) | bool
   block:

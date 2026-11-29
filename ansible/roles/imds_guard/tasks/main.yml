@@ -1,0 +1,52 @@
+---
+# Any process that can reach http://169.254.169.254 can fetch this VM's
+# instance-principal certificate and act as the dynamic group overlift-app
+# (add and list in the backup bucket). The metadata service can't tell local
+# users apart, so this output rule does: only imds_allowed_users get through.
+# Root is on the list because it could delete the rule anyway; blocking it
+# would only break cloud-init.
+#
+# TCP/80 only: the same address is the VM's DNS resolver and NTP server.
+#
+# No rollback timer as in the firewall role: an output rule to one address
+# can't cut off SSH. The firewall role (run earlier) makes nftables load
+# /etc/nftables.d/*.nft at boot.
+
+# The rule matches numeric uids, resolved here: a user name in the ruleset
+# would make nft refuse the whole boot-time load (both tables) if that user
+# ever disappeared, e.g. the cloud agent snap being removed.
+- name: Read the local users
+  ansible.builtin.getent:
+    database: passwd
+
+- name: Check that root and the off-site backup user exist
+  ansible.builtin.assert:
+    that: >-
+      'root' in ansible_facts.getent_passwd
+      and (not offsite_backup_enabled | bool
+           or offsite_backup_user in ansible_facts.getent_passwd)
+    fail_msg: run the offsite_backup role first (it creates {{ offsite_backup_user }})
+    quiet: true
+
+- name: Install the metadata-service guard (checked with nft -c first)
+  vars:
+    imds_guard_users: "{{ imds_allowed_users | select('in', ansible_facts.getent_passwd) | list }}"
+  ansible.builtin.template:
+    src: imds-guard.nft.j2
+    dest: /etc/nftables.d/{{ imds_guard_table }}.nft
+    owner: root
+    group: root
+    mode: "0644"
+    validate: nft -c -f %s
+  register: imds_guard_conf
+
+- name: Check whether the guard table is loaded
+  ansible.builtin.command: nft list table inet {{ imds_guard_table }}
+  register: imds_guard_loaded
+  changed_when: false
+  failed_when: false
+
+- name: Load the guard
+  ansible.builtin.command: nft -f /etc/nftables.d/{{ imds_guard_table }}.nft
+  changed_when: true
+  when: imds_guard_conf is changed or imds_guard_loaded.rc != 0

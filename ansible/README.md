@@ -40,6 +40,7 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 | `nginx` | app | manual install + site from `setup-fs.sh app` (`nginx -t` before reload); HTTPS with a Let's Encrypt certificate (certbot) |
 | `app` | app | `setup-fs.sh app` + `enable-service.sh` |
 | `offsite_backup` | app | new: nightly `pg_dump` to OCI Object Storage (`infra/`), systemd timer |
+| `imds_guard` | app | new: nftables output rule, only listed users may reach the metadata service (`nft -c` first) |
 | `deploy_release` | app | `local/scripts/push-release.sh` + `activate-release.sh` (+ keep last 5) |
 | `acl` | all | `setup-perms.sh` (runs last in each play) |
 | `bootstrap_cleanup` | all | SIS #3 §6: remove the `ubuntu` login |
@@ -175,8 +176,21 @@ ssh mainapp sudo systemctl start tsis1linux-offsite-backup.service      # off-si
   on the VM). The bucket policy lets mainapp add and list dumps only: it
   can't read, delete or overwrite them, so a compromised mainapp gets neither
   past dumps nor a way to wipe them. A lifecycle rule deletes them after 14 days.
-  The service runs as a `DynamicUser` with its own credentials file (no
-  JWT secret). main-db's local nightly dump stays as the second copy.
+  The service runs as the fixed system user `tsis1linux-backup` with its own
+  credentials file (no JWT secret). main-db's local nightly dump stays as the
+  second copy.
+- **Who gets the instance principal.** Any process that can reach the
+  metadata service (`169.254.169.254`, tcp/80) can fetch the VM's
+  credentials; the service can't tell local users apart. `imds_guard` adds an
+  nftables output table that lets through only `imds_allowed_users`
+  (`group_vars/app.yml`: root, the backup user and the Oracle Cloud Agent's
+  `snap_daemon` and `ocarun`) and resets everyone else's connection,
+  including the API's, logging `imds-denied:` to the kernel log. Root stays
+  allowed because it could remove the rule anyway. DNS and NTP use the same
+  address on other ports and are untouched. The rule holds numeric uids
+  resolved at run time, so re-run the role if one of those users is
+  recreated. `verify` checks the API's user is refused and the backup user
+  gets through.
   `restore.yml` downloads on the laptop with your own OCI session (main-db
   can't reach the bucket, mainapp may not read it) and copies the dump to
   main-db; it picks the newest by upload time, which the uploader can't fake. `verify` checks the newest

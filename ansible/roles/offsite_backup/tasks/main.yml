@@ -32,6 +32,23 @@
     virtualenv: "{{ oci_cli_dir }}"
     virtualenv_command: python3 -m venv
 
+# A fixed account instead of DynamicUser: the imds_guard role allows its uid
+# to fetch the instance principal. A DynamicUser exists only while the job
+# runs, so its uid can't be looked up when the rule is written, and it isn't
+# guaranteed to be the same on every run or on a rebuilt VM.
+- name: Create the backup service group
+  ansible.builtin.group:
+    name: "{{ offsite_backup_user }}"
+    system: true
+
+- name: Create the backup service account (no login shell, no home)
+  ansible.builtin.user:
+    name: "{{ offsite_backup_user }}"
+    group: "{{ offsite_backup_user }}"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
 - name: Install the database credentials for the backup
   ansible.builtin.template:
     src: offsite-backup.env.j2
