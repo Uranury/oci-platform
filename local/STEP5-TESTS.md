@@ -1,6 +1,6 @@
 # Step 5a test log: the API in rootless Podman
 
-What was tested for step 5a (the API as a rootless Podman Quadlet unit, `STEP5.md`), where it ran, what passed and what wasn't tested yet. Tested 2026-11-29/30 on branch `infra/podman-app` (local, not committed or pushed).
+What was tested for step 5a (the API as a rootless Podman Quadlet unit, `STEP5.md`), where it ran, what passed and what wasn't tested yet. Tested 2026-11-29/30 on branch `infra/podman-app`, merged as #49; tests 15 and 16 ran on `master` (`08e420f`, tagged `v1.32.0`) after the merge.
 
 ## Environment
 
@@ -39,6 +39,8 @@ What was tested for step 5a (the API as a rootless Podman Quadlet unit, `STEP5.m
 | 12 | Reboot | Reboot both VMs together (`ansible -m reboot`) | Pass: the API's user unit started 8.5 s after boot (linger + `WantedBy=default.target`), on `v1.31.0`, healthz 200 |
 | 13 | Database down while the API starts | Stop PostgreSQL on local-db, restart the API, wait 20 s, start PostgreSQL | Pass: the API exits and `Restart=on-failure` retries every 5 s (healthz 000 meanwhile, start limit never hit). It comes back once Postgres is up, healthz 200. |
 | 14 | ansible-lint | `ansible-lint site.yml restore.yml` with ansible-lint 6.17.2 (Ubuntu's package) and ansible-core 2.16.3 | Pass: 0 failures, 0 warnings on 36 files, `production` profile. CI installs the latest ansible-lint from pip, which has more rules, so CI may still find issues 6.17 doesn't. |
+| 15 | One clean run from `fresh` | Both VMs restored to `fresh`, then one `site.yml` run as `node1` (bootstrap), uninterrupted, then `scripts/check-idempotence.sh` | Pass: 0 failed on all hosts, all `verify` tasks passed, 4 min 22 s. It deployed `v1.32.0` (the default from `git describe`): pulled from GHCR, healthz 200. Idempotence: changed=0 on local-app, local-db and localhost. |
+| 16 | Guard test | Both VMs restored to `fresh`; native `master` (`83782e3`) `site.yml` with the native binary taken out of the image (`deploy_release_binary`), plus the new lab inventory and `base`'s `iptables` package copied in (old master predates both), then current `master` as `alibi` | Pass: the native run finished with 0 failures (systemd `tsis1linux.service` active, `/opt/tsis1linux/current`, healthz 200). The Podman run failed at `native_guard`, local-app's second task ("local-app still has the native API (/etc/systemd/system/tsis1linux.service, /opt/tsis1linux/current) …"), with changed=0. Podman wasn't installed, `/var/lib/tsis1linux` wasn't created, and the native API stayed active with healthz 200. local-db ran on with changed=0 (it still runs native PostgreSQL in 5a). |
 
 **Test 5 (verify) checks:** linger is set; the unit is active and wanted by `default.target`; the running image equals the unit's pinned tag and isn't `latest`; the root filesystem is read-only and the network is host; the API's process runs as host uid 1065531, a subuid of `tsis1linux`, not the account itself or root; the metadata guard refuses both the `tsis1linux` uid and the container's subuid (curl rc 7); file modes and owners of the env file (0640 `root:tsis1linux`), the home and the Quadlet file are correct; no native `tsis1linux.service` exists; the API listens on loopback only.
 
@@ -46,10 +48,8 @@ What was tested for step 5a (the API as a rootless Podman Quadlet unit, `STEP5.m
 
 | Test | Why |
 |---|---|
-| **Guard test** (native `master` first, then this branch must refuse) | Needs both VMs restored to `fresh`. Prepared but not run: a `master` worktree, the lab inventory and the native binary taken out of the image. |
-| **One clean run from `fresh`** | Run 1 was interrupted twice (the iptables fix, then the leftover rollback timer) and continued on the same VMs. Runs 2 and 3 are clean, but a single run start to finish from `fresh` is still to do. |
 | aarch64 (production's architecture) | The lab is x86_64. The image is multi-arch, but arm64 wasn't run. |
-| A real newer release tag | GHCR only has `v1.31.0` and `sha-83782e3` (same image). The upgrade path is tested with `sha-83782e3` standing in. |
+| Upgrading to a real newer release | The upgrade path (test 7) used `sha-83782e3` standing in. `v1.32.0` now exists and test 15 deployed it to a fresh VM, but an upgrade from `v1.31.0` to `v1.32.0` hasn't run. |
 | `apt_online=false` / no egress | Belongs to 5b (pulling Postgres on main-db). The app VM always has internet. |
 | 5b (Postgres in Podman), 5c (off-site backup in containers), restore (`restore.yml`, testing-plan step 4a) | Out of scope for this round, which covers the app only. local-db runs the existing native PostgreSQL role. |
 | TLS (Let's Encrypt), off-site backup, metadata service reachability | Disabled in the lab (no domain, no OCI instance principal). The metadata guard is tested for denials only. |
