@@ -38,6 +38,7 @@ What was tested for step 5a (the API as a rootless Podman Quadlet unit, `STEP5.m
 | 11 | Deploy bot's sudo rule | As `deploy`: `sudo -n systemctl --user --machine=tsis1linux@ restart tsis1linux.service`, then `... stop ...` | Pass: restart works, stop is refused ("a password is required") |
 | 12 | Reboot | Reboot both VMs together (`ansible -m reboot`) | Pass: the API's user unit started 8.5 s after boot (linger + `WantedBy=default.target`), on `v1.31.0`, healthz 200 |
 | 13 | Database down while the API starts | Stop PostgreSQL on local-db, restart the API, wait 20 s, start PostgreSQL | Pass: the API exits and `Restart=on-failure` retries every 5 s (healthz 000 meanwhile, start limit never hit). It comes back once Postgres is up, healthz 200. |
+| 14 | ansible-lint | `ansible-lint site.yml restore.yml` with ansible-lint 6.17.2 (Ubuntu's package) and ansible-core 2.16.3 | Pass: 0 failures, 0 warnings on 36 files, `production` profile. CI installs the latest ansible-lint from pip, which has more rules, so CI may still find issues 6.17 doesn't. |
 
 **Test 5 (verify) checks:** linger is set; the unit is active and wanted by `default.target`; the running image equals the unit's pinned tag and isn't `latest`; the root filesystem is read-only and the network is host; the API's process runs as host uid 1065531, a subuid of `tsis1linux`, not the account itself or root; the metadata guard refuses both the `tsis1linux` uid and the container's subuid (curl rc 7); file modes and owners of the env file (0640 `root:tsis1linux`), the home and the Quadlet file are correct; no native `tsis1linux.service` exists; the API listens on loopback only.
 
@@ -47,7 +48,6 @@ What was tested for step 5a (the API as a rootless Podman Quadlet unit, `STEP5.m
 |---|---|
 | **Guard test** (native `master` first, then this branch must refuse) | Needs both VMs restored to `fresh`. Prepared but not run: a `master` worktree, the lab inventory and the native binary taken out of the image. |
 | **One clean run from `fresh`** | Run 1 was interrupted twice (the iptables fix, then the leftover rollback timer) and continued on the same VMs. Runs 2 and 3 are clean, but a single run start to finish from `fresh` is still to do. |
-| ansible-lint | Not on the controller: no pip, no venv module, no sudo password available here. Needs `sudo apt install ansible-lint`, or rely on CI. |
 | aarch64 (production's architecture) | The lab is x86_64. The image is multi-arch, but arm64 wasn't run. |
 | A real newer release tag | GHCR only has `v1.31.0` and `sha-83782e3` (same image). The upgrade path is tested with `sha-83782e3` standing in. |
 | `apt_online=false` / no egress | Belongs to 5b (pulling Postgres on main-db). The app VM always has internet. |
@@ -65,7 +65,7 @@ What was tested for step 5a (the API as a rootless Podman Quadlet unit, `STEP5.m
    - Jinja spacing;
    - a template in the middle of a task name.
 
-   Rewritten without list `+`. The first rewrite used `union`, which turned out not to keep order: the lab showed the deploy history out of order. That was replaced with an order-preserving join/split. Retested on the lab: syntax check, deploy `sha-83782e3` then the default tag (history `sha-83782e3 v1.31.0`, newest last), `--tags verify`, then `check-idempotence.sh` with changed=0 on all hosts. ansible-lint itself still hasn't been run on the controller.
+   Rewritten without list `+`. The first rewrite used `union`, which turned out not to keep order: the lab showed the deploy history out of order. That was replaced with an order-preserving join/split. Retested on the lab: syntax check, deploy `sha-83782e3` then the default tag (history `sha-83782e3 v1.31.0`, newest last), `--tags verify`, then `check-idempotence.sh` with changed=0 on all hosts. ansible-lint then passed on the controller (see test 14).
 
 ### Seen, not changed
 
