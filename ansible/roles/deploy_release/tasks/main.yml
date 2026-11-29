@@ -88,7 +88,9 @@
 
     - name: Remember the live tag
       ansible.builtin.set_fact:
-        deploy_release_previous: "{{ (deploy_release_unit_old.content | b64decode | regex_findall(deploy_release_image_re) + [''])[0] if deploy_release_unit_file.stat.exists else '' }}"
+        deploy_release_previous: >-
+          {{ (deploy_release_unit_old.content | b64decode | regex_findall(deploy_release_image_re) | first | default(''))
+             if deploy_release_unit_file.stat.exists else '' }}
       vars:
         deploy_release_image_re: "(?m)^Image={{ app_image | regex_escape }}:(\\S+)$"
 
@@ -192,7 +194,7 @@
         # Newest last; the live tag is always kept.
         - name: Record this tag
           ansible.builtin.copy:
-            content: "{{ (deploy_release_kept + ['']) | join('\n') }}"
+            content: "{{ deploy_release_kept | join('\n') }}\n"
             dest: "{{ deploy_release_history }}"
             mode: "0600"
           vars:
@@ -200,7 +202,7 @@
               {{ (deploy_release_history_old.content | b64decode).splitlines() | select | list
                  if deploy_release_history_file.stat.exists else [] }}
             deploy_release_kept: >-
-              {{ ((deploy_release_seen | reject('equalto', deploy_release_id) | list) + [deploy_release_id])[-(deploy_release_keep | int):] }}
+              {{ ((deploy_release_seen | reject('equalto', deploy_release_id) | join(' ')) ~ ' ' ~ deploy_release_id).split()[-(deploy_release_keep | int) :] }}
 
         - name: List the pulled tags
           ansible.builtin.command: podman images --format {{ '{{.Tag}}' }} --filter reference={{ app_image }}

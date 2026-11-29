@@ -59,6 +59,14 @@ What was tested for step 5a (the API as a rootless Podman Quadlet unit, `STEP5.m
 1. **Minimized Ubuntu has no `iptables`.** The firewall role flushes iptables INPUT and verify reads `iptables -S`, so local-db failed at the firewall role. Fix: `base` now installs `iptables`. This is a no-op on OCI's image, which ships it.
 2. **deploy_release pruning tried to untag the live tag.** In a folded YAML string, `'\n'` reaches Jinja as a literal backslash-n, so the history file was never split into lines. Fix: `splitlines()`.
 
+3. **ansible-lint findings, from a lint run outside this lab** (2026-11-30):
+   - a line over 160 characters;
+   - list concatenation (`+ [...]`) that lint can't render;
+   - Jinja spacing;
+   - a template in the middle of a task name.
+
+   Rewritten without list `+`. The first rewrite used `union`, which turned out not to keep order: the lab showed the deploy history out of order. That was replaced with an order-preserving join/split. Retested on the lab: syntax check, deploy `sha-83782e3` then the default tag (history `sha-83782e3 v1.31.0`, newest last), `--tags verify`, then `check-idempotence.sh` with changed=0 on all hosts. ansible-lint itself still hasn't been run on the controller.
+
 ### Seen, not changed
 
 - **The firewall role after a failed run.** If a run fails after the role arms its 3-minute rollback timer, the next run within those 3 minutes fails with "Unit tsis1linux-fw-rollback.timer was already loaded". This predates step 5. Cleared by hand with `systemctl stop` and `reset-failed`. It could be fixed by stopping or resetting a leftover timer before arming it.

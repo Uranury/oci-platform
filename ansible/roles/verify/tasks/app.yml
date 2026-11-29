@@ -119,7 +119,7 @@
 
     - name: "Container: runs the pinned tag (not latest), read-only, host network"
       vars:
-        verify_unit_image: "{{ (verify_quadlet.content | b64decode | regex_findall('(?m)^Image=(\\S+)$') + [''])[0] }}"
+        verify_unit_image: "{{ (verify_quadlet.content | b64decode | regex_findall('(?m)^Image=(\\S+)$') | first | default('')) }}"
       ansible.builtin.assert:
         that:
           - verify_unit_image is match('^' ~ (app_image | regex_escape) ~ ':')
@@ -134,7 +134,7 @@
       register: verify_huser
       changed_when: false
 
-- name: "Container: the API runs as a subordinate uid, not as {{ app_name }} or root"
+- name: "Container: the API runs as a subordinate uid, not as its account or root"
   vars:
     verify_api_uid: "{{ verify_huser.stdout_lines[-1].split()[0] }}"
     verify_subid_start: "{{ (podman_users | selectattr('name', 'equalto', app_name) | first).subid_start }}"
