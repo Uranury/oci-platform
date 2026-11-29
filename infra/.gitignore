@@ -5,3 +5,5 @@
 crash.log
 !terraform.tfvars.example
 *.tfplan
+imports.tf
+generated.tf
