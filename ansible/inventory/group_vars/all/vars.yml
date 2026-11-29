@@ -17,7 +17,6 @@ remove_bootstrap_user: true
 app_name: tsis1linux
 app_port: 8080
 app_listen_host: 127.0.0.1
-app_dir: /opt/{{ app_name }}
 app_env_file: /etc/{{ app_name }}/{{ app_name }}.env
 
 # Network: private IPs of the two VMs (were hard-coded in setup-firewall.sh

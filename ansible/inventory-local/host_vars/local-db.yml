@@ -1,0 +1,22 @@
+---
+# Lab overrides for local-db (VirtualBox VM "node2"). Same as local-app.yml.
+app_private_ip: 10.0.2.15
+db_private_ip: 10.0.2.5
+
+admin_pubkey_file: keys/admin-local-vm.pub
+bootstrap_account: node1
+remove_bootstrap_user: false
+
+db_password: lab-only-db-password
+jwt_secret: lab-only-jwt-secret-0123456789abcdef
+
+# The lab's db VM has internet all the time (the real one only while its
+# temporary public IP is attached).
+apt_online: true
+
+# Production reaches main-db over SSH only from mainapp (as a jump host);
+# the lab controller connects directly, so allow it too.
+lab_controller_ip: 10.0.2.4
+firewall_rules:
+  - "ip saddr {{ app_private_ip }} tcp dport { 22, 5432 } accept"
+  - "ip saddr {{ lab_controller_ip }} tcp dport 22 accept"

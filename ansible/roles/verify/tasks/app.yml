@@ -10,8 +10,9 @@
   changed_when: false
   failed_when: (verify_deploy_sudo.rc == 0) != item.allowed
   loop:
-    - { cmd: "/usr/bin/systemctl restart {{ app_name }}.service", allowed: true }
-    - { cmd: "/usr/bin/systemctl stop {{ app_name }}.service", allowed: false }
+    - { cmd: "/usr/bin/systemctl --user --machine={{ app_name }}@ restart {{ app_name }}.service", allowed: true }
+    - { cmd: "/usr/bin/systemctl --user --machine={{ app_name }}@ stop {{ app_name }}.service", allowed: false }
+    - { cmd: "/usr/bin/systemctl restart {{ app_name }}.service", allowed: false }
     - { cmd: /usr/bin/systemctl restart nginx.service, allowed: false }
     - { cmd: /usr/bin/whoami, allowed: false }
   loop_control:
@@ -31,9 +32,11 @@
     - { user: "{{ auditor_user }}", op: r, path: /var/log/nginx/access.log, allowed: true }
     - { user: "{{ auditor_user }}", op: r, path: "{{ app_env_file }}", allowed: false }
     - { user: "{{ auditor_user }}", op: w, path: /etc/nginx/nginx.conf, allowed: false }
-    - { user: "{{ deploy_user }}", op: w, path: "{{ app_dir }}/releases", allowed: true }
-    - { user: "{{ app_name }}", op: w, path: "{{ app_dir }}/releases", allowed: false }
-    - { user: "{{ app_name }}", op: r, path: "{{ app_env_file }}", allowed: false }
+    - { user: "{{ deploy_user }}", op: r, path: "{{ app_env_file }}", allowed: false }
+    - { user: "{{ app_name }}", op: r, path: "{{ app_env_file }}", allowed: true }
+    - { user: "{{ app_name }}", op: w, path: "{{ app_env_file }}", allowed: false }
+    - { user: "{{ app_name }}", op: w, path: "{{ app_quadlet_file }}", allowed: true }
+    - { user: "{{ deploy_user }}", op: r, path: "{{ app_home }}", allowed: false }
   loop_control:
     label: "{{ item.user }} {{ 'can' if item.allowed else 'can NOT' }} {{ 'read' if item.op == 'r' else 'write' }} {{ item.path }}"
 
@@ -42,9 +45,10 @@
     path: "{{ item.path }}"
   register: verify_stat
   loop:
-    - { path: "{{ app_env_file }}", mode: "0600", owner: root, group: root }
-    - { path: "/etc/{{ app_name }}", mode: "0750", owner: root, group: root }
-    - { path: "{{ app_dir }}/releases", mode: "0755", owner: "{{ deploy_user }}", group: "{{ deploy_group }}" }
+    - { path: "{{ app_env_file }}", mode: "0640", owner: root, group: "{{ app_name }}" }
+    - { path: "/etc/{{ app_name }}", mode: "0750", owner: root, group: "{{ app_name }}" }
+    - { path: "{{ app_home }}", mode: "0750", owner: "{{ app_name }}", group: "{{ app_name }}" }
+    - { path: "{{ app_quadlet_file }}", mode: "0600", owner: "{{ app_name }}", group: "{{ app_name }}" }
     - { path: "/home/{{ deploy_user }}/.ssh", mode: "0700", owner: "{{ deploy_user }}", group: "{{ deploy_group }}" }
     - { path: "/home/{{ deploy_user }}/.ssh/authorized_keys", mode: "0600", owner: "{{ deploy_user }}", group: "{{ deploy_group }}" }
   loop_control:
@@ -67,12 +71,79 @@
   ansible.builtin.command: grep -c '^restrict,pty ' /home/{{ deploy_user }}/.ssh/authorized_keys
   changed_when: false
 
-- name: "Services: enabled at boot and running"
-  ansible.builtin.command: systemctl {{ item[1] }} {{ item[0] }}  # noqa: command-instead-of-module
+- name: "Services: nginx is enabled at boot and running"
+  ansible.builtin.command: systemctl {{ item }} nginx  # noqa: command-instead-of-module
   changed_when: false
-  loop: "{{ ['nginx', app_name] | product(['is-enabled', 'is-active']) | list }}"
-  loop_control:
-    label: "{{ item[0] }} {{ item[1] }}"
+  loop: [is-enabled, is-active]
+
+- name: "Services: no native API unit is left"
+  ansible.builtin.stat:
+    path: /etc/systemd/system/{{ app_name }}.service
+  register: verify_native_unit
+  failed_when: verify_native_unit.stat.exists
+
+# The API: a rootless container, user unit of app_name (Quadlet).
+- name: Container checks
+  become: true
+  become_user: "{{ app_name }}"
+  environment:
+    XDG_RUNTIME_DIR: /run/user/{{ ansible_facts.getent_passwd[app_name][1] }}
+  block:
+    - name: "Container: the API's user manager runs at boot (linger)"
+      ansible.builtin.stat:
+        path: /var/lib/systemd/linger/{{ app_name }}
+      register: verify_linger
+      failed_when: not verify_linger.stat.exists
+
+    # Generated units can't be enabled; [Install] makes the generator link
+    # them into default.target, which is what starts them at boot.
+    - name: "Container: the API unit is running and starts at boot"
+      ansible.builtin.command: systemctl --user show {{ app_name }}.service -p ActiveState -p WantedBy  # noqa: command-instead-of-module
+      register: verify_app_unit
+      changed_when: false
+      failed_when: >-
+        'ActiveState=active' not in verify_app_unit.stdout_lines
+        or verify_app_unit.stdout is not search('WantedBy=.*default\.target')
+
+    - name: "Container: read the unit's image"
+      ansible.builtin.slurp:
+        path: "{{ app_quadlet_file }}"
+      register: verify_quadlet
+
+    - name: "Container: inspect the running container"
+      ansible.builtin.command: >-
+        podman inspect {{ app_name }} --format
+        '{{ '{{.ImageName}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.NetworkMode}}' }}'
+      register: verify_container
+      changed_when: false
+
+    - name: "Container: runs the pinned tag (not latest), read-only, host network"
+      vars:
+        verify_unit_image: "{{ (verify_quadlet.content | b64decode | regex_findall('(?m)^Image=(\\S+)$') + [''])[0] }}"
+      ansible.builtin.assert:
+        that:
+          - verify_unit_image is match('^' ~ (app_image | regex_escape) ~ ':')
+          - verify_unit_image is not search(':latest$')
+          - verify_container.stdout == verify_unit_image ~ ' true host'
+        success_msg: "{{ verify_container.stdout }}"
+        fail_msg: "unit says {{ verify_unit_image }}, container: {{ verify_container.stdout }}"
+
+    # podman top's huser: the host uid of the API's process.
+    - name: "Container: read the API process's host uid"
+      ansible.builtin.command: podman top {{ app_name }} huser hgroup
+      register: verify_huser
+      changed_when: false
+
+- name: "Container: the API runs as a subordinate uid, not as {{ app_name }} or root"
+  vars:
+    verify_api_uid: "{{ verify_huser.stdout_lines[-1].split()[0] }}"
+    verify_subid_start: "{{ (podman_users | selectattr('name', 'equalto', app_name) | first).subid_start }}"
+  ansible.builtin.assert:
+    that:
+      - verify_api_uid | int >= verify_subid_start | int
+      - verify_api_uid | int < verify_subid_start | int + 65536
+    success_msg: "host uid {{ verify_api_uid }}"
+    fail_msg: "host uid {{ verify_api_uid }}, want one in {{ verify_subid_start }}+65536"
 
 - name: "Services: nginx configuration is valid"
   ansible.builtin.command: nginx -t
@@ -141,6 +212,16 @@
       register: verify_imds_api
       changed_when: false
       failed_when: verify_imds_api.rc != 7
+
+    # The container's processes run as a subordinate uid: try as that one.
+    - name: "Metadata guard: the API container's uid is refused"
+      ansible.builtin.command: >-
+        setpriv --reuid={{ verify_huser.stdout_lines[-1].split()[0] }}
+        --regid={{ verify_huser.stdout_lines[-1].split()[1] }} --clear-groups
+        -- {{ verify_imds_curl }}
+      register: verify_imds_container
+      changed_when: false
+      failed_when: verify_imds_container.rc != 7
 
     - name: "Metadata guard: the backup user gets through"
       ansible.builtin.command: runuser -u {{ offsite_backup_user }} -- {{ verify_imds_curl }}

@@ -1,7 +1,13 @@
 ---
-# Replaces local/scripts/push-release.sh and activate-release.sh.
-- name: Work out the release version
-  ansible.builtin.command: git describe --always --dirty  # noqa: command-instead-of-module
+# Deploys an image tag: pull it while the old container keeps running, point
+# the Quadlet unit at it, restart, wait for /healthz. If the new one doesn't
+# come up, point the unit back at the previous tag, restart that, and fail.
+- name: Read the local users
+  ansible.builtin.getent:
+    database: passwd
+
+- name: Find the newest release tag on the controller
+  ansible.builtin.command: git describe --tags --abbrev=0 --match 'v*'  # noqa: command-instead-of-module
   args:
     chdir: "{{ deploy_release_source_dir }}"
   delegate_to: localhost
@@ -9,125 +15,211 @@
   run_once: true
   changed_when: false
   register: deploy_release_git
-  when: deploy_release_version | length == 0
+  when: deploy_release_tag | length == 0
 
-- name: Set release facts
+- name: Set the release facts
   ansible.builtin.set_fact:
-    deploy_release_id: "{{ deploy_release_version if deploy_release_version | length > 0 else deploy_release_git.stdout }}"
-    deploy_release_src: "{{ deploy_release_binary if deploy_release_binary | length > 0 else deploy_release_build_dir ~ '/' ~ app_name }}"
+    deploy_release_id: "{{ deploy_release_tag if deploy_release_tag | length > 0 else deploy_release_git.stdout }}"
+    deploy_release_ref: "{{ app_image }}:{{ deploy_release_tag if deploy_release_tag | length > 0 else deploy_release_git.stdout }}"
+    deploy_release_uid: "{{ ansible_facts.getent_passwd[app_name][1] }}"
 
-# web/ is a Vite project; go build embeds its output (web/dist/app), so it
-# has to be built first. Needs Node (version in web/.nvmrc) on the controller.
-- name: Build the frontend on the controller
-  ansible.builtin.shell:
-    cmd: npm ci && npm run build
-    chdir: "{{ deploy_release_source_dir }}/web"
+- name: Check the tag
+  ansible.builtin.assert:
+    that:
+      - deploy_release_id is match('^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$')
+      - deploy_release_id != 'latest'
+    fail_msg: "'{{ deploy_release_id }}' is not a tag to deploy (a version tag, never latest)"
+    quiet: true
+
+# Anonymous pull token, then a manifest HEAD: fails before the VM is touched
+# if CI hasn't published the tag (yet). The token endpoint is GHCR's.
+- name: Check that the tag is published
   delegate_to: localhost
   become: false
   run_once: true
-  changed_when: false
-  when: deploy_release_binary | length == 0
-
-# Deterministic with -trimpath: the same commit gives the same bytes, so the
-# copy below stays unchanged on a second run.
-- name: Build the linux binary for the target architecture on the controller
-  ansible.builtin.command:
-    argv: [go, build, -trimpath, "-ldflags=-s -w", -o, "{{ deploy_release_build_dir }}/{{ app_name }}", ./cmd/app]
-    chdir: "{{ deploy_release_source_dir }}"
-  environment:
-    CGO_ENABLED: "0"
-    GOOS: linux
-    GOARCH: "{{ deploy_release_goarch }}"
-  delegate_to: localhost
-  become: false
-  run_once: true
-  changed_when: false
-  when: deploy_release_binary | length == 0
-
-- name: Remember the live release
-  ansible.builtin.stat:
-    path: "{{ app_dir }}/current"
-  register: deploy_release_current
-
-# Everything below runs as the deploy bot, like the scripts did over ssh app-deploy.
-- name: Create the release directory
-  ansible.builtin.file:
-    path: "{{ app_dir }}/releases/{{ deploy_release_id }}"
-    state: directory
-    mode: "0755"
-  become: true
-  become_user: "{{ deploy_user }}"
-
-- name: Upload the binary
-  ansible.builtin.copy:
-    src: "{{ deploy_release_src }}"
-    dest: "{{ app_dir }}/releases/{{ deploy_release_id }}/{{ app_name }}"
-    mode: "0755"
-  become: true
-  become_user: "{{ deploy_user }}"
-  notify: Restart the API for the new release
-
-- name: Activate the release and check it
+  when: deploy_release_check_registry | bool
+  vars:
+    deploy_release_registry: "{{ app_image.split('/')[0] }}"
+    deploy_release_repo: "{{ app_image.split('/', 1)[1] }}"
   block:
-    - name: Point current at the release
-      ansible.builtin.file:
-        src: "{{ app_dir }}/releases/{{ deploy_release_id }}"
-        dest: "{{ app_dir }}/current"
-        state: link
-        force: true
-      become: true
-      become_user: "{{ deploy_user }}"
-      notify: Restart the API for the new release
-
-    - name: Restart the API now
-      ansible.builtin.meta: flush_handlers
-
-    - name: Wait for /healthz
+    - name: Get an anonymous pull token
       ansible.builtin.uri:
-        url: http://{{ app_listen_host }}:{{ app_port }}/healthz
-      register: deploy_release_health
-      until: deploy_release_health.status == 200
-      retries: 15
-      delay: 1
+        url: https://{{ deploy_release_registry }}/token?scope=repository:{{ deploy_release_repo }}:pull
+        return_content: true
+      register: deploy_release_token
+      no_log: true
 
-  rescue:
-    - name: Roll the symlink back to the previous release
-      ansible.builtin.file:
-        src: "{{ deploy_release_current.stat.lnk_source }}"
-        dest: "{{ app_dir }}/current"
-        state: link
-        force: true
-      become: true
-      become_user: "{{ deploy_user }}"
-      when: deploy_release_current.stat.islnk | default(false)
+    - name: Look up the tag's manifest
+      ansible.builtin.uri:
+        url: https://{{ deploy_release_registry }}/v2/{{ deploy_release_repo }}/manifests/{{ deploy_release_id }}
+        method: HEAD
+        headers:
+          Authorization: Bearer {{ deploy_release_token.json.token }}
+          Accept: >-
+            application/vnd.oci.image.index.v1+json,
+            application/vnd.docker.distribution.manifest.list.v2+json,
+            application/vnd.oci.image.manifest.v1+json,
+            application/vnd.docker.distribution.manifest.v2+json
+        status_code: [200, 404]
+      register: deploy_release_manifest
 
-    - name: Restart the previous release
-      ansible.builtin.systemd_service:
-        name: "{{ app_name }}"
-        state: restarted
-      when: deploy_release_current.stat.islnk | default(false)
+    - name: Fail if the tag is not published
+      ansible.builtin.assert:
+        that: deploy_release_manifest.status == 200
+        fail_msg: "{{ deploy_release_ref }} is not on the registry: has CI's publish job finished?"
+        quiet: true
 
-    - name: Fail the deployment
-      ansible.builtin.fail:
-        msg: >-
-          release {{ deploy_release_id }} did not answer /healthz;
-          rolled back to {{ deploy_release_current.stat.lnk_source | default('nothing') }}
-
-- name: List releases
-  ansible.builtin.find:
-    paths: "{{ app_dir }}/releases"
-    file_type: directory
-  register: deploy_release_all
-  when: deploy_release_prune | bool
-
-# Keep the newest deploy_release_keep directories; never delete the live one.
-- name: Delete old releases (keep the newest deploy_release_keep)
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
+- name: Deploy as the API's account
   become: true
-  become_user: "{{ deploy_user }}"
-  loop: >-
-    {{ (deploy_release_all.files | sort(attribute='mtime') | map(attribute='path') | list)[:-(deploy_release_keep | int)]
-       | reject('equalto', app_dir ~ '/releases/' ~ deploy_release_id) | list }}
-  when: deploy_release_prune | bool
+  become_user: "{{ app_name }}"
+  environment:
+    XDG_RUNTIME_DIR: /run/user/{{ deploy_release_uid }}
+  block:
+    - name: Look for the deployed unit
+      ansible.builtin.stat:
+        path: "{{ app_quadlet_file }}"
+      register: deploy_release_unit_file
+
+    - name: Read the deployed unit
+      ansible.builtin.slurp:
+        path: "{{ app_quadlet_file }}"
+      register: deploy_release_unit_old
+      when: deploy_release_unit_file.stat.exists
+
+    - name: Remember the live tag
+      ansible.builtin.set_fact:
+        deploy_release_previous: "{{ (deploy_release_unit_old.content | b64decode | regex_findall(deploy_release_image_re) + [''])[0] if deploy_release_unit_file.stat.exists else '' }}"
+      vars:
+        deploy_release_image_re: "(?m)^Image={{ app_image | regex_escape }}:(\\S+)$"
+
+    # Before the restart, so the old container serves meanwhile.
+    - name: Pull the image
+      ansible.builtin.shell: |
+        podman image exists {{ deploy_release_ref }} && exit 0
+        podman pull --quiet {{ deploy_release_ref }} >/dev/null && echo pulled
+      register: deploy_release_pull
+      changed_when: "'pulled' in deploy_release_pull.stdout"
+
+    - name: Switch to the new tag and check it
+      block:
+        - name: Point the unit at the new tag
+          ansible.builtin.template:
+            src: app.container.j2
+            dest: "{{ app_quadlet_file }}"
+            mode: "0600"
+          vars:
+            deploy_release_unit_tag: "{{ deploy_release_id }}"
+          register: deploy_release_unit
+
+        # daemon-reload reruns the Quadlet generator, which rewrites the unit.
+        - name: Start the API (restart if the tag changed)
+          ansible.builtin.systemd_service:
+            name: "{{ app_name }}.service"
+            scope: user
+            daemon_reload: "{{ deploy_release_unit is changed }}"
+            state: "{{ 'restarted' if deploy_release_unit is changed else 'started' }}"
+
+        - name: Wait for /healthz
+          ansible.builtin.uri:
+            url: http://{{ app_listen_host }}:{{ app_port }}/healthz
+          register: deploy_release_health
+          until: deploy_release_health.status == 200
+          retries: 30
+          delay: 1
+
+        - name: Read the running container's image
+          ansible.builtin.command: podman inspect --format {{ '{{.ImageName}}' }} {{ app_name }}
+          register: deploy_release_running
+          changed_when: false
+
+        - name: Check that it runs the new tag
+          ansible.builtin.assert:
+            that: deploy_release_running.stdout == deploy_release_ref
+            fail_msg: "running {{ deploy_release_running.stdout }}, want {{ deploy_release_ref }}"
+            quiet: true
+
+      rescue:
+        - name: Point the unit back at the previous tag
+          ansible.builtin.template:
+            src: app.container.j2
+            dest: "{{ app_quadlet_file }}"
+            mode: "0600"
+          vars:
+            deploy_release_unit_tag: "{{ deploy_release_previous }}"
+          when: deploy_release_previous | length > 0 and deploy_release_previous != deploy_release_id
+
+        - name: Restart the previous tag
+          ansible.builtin.systemd_service:
+            name: "{{ app_name }}.service"
+            scope: user
+            daemon_reload: true
+            state: restarted
+          when: deploy_release_previous | length > 0 and deploy_release_previous != deploy_release_id
+
+        - name: Wait for the previous tag's /healthz
+          ansible.builtin.uri:
+            url: http://{{ app_listen_host }}:{{ app_port }}/healthz
+          register: deploy_release_health_back
+          until: deploy_release_health_back.status == 200
+          retries: 30
+          delay: 1
+          failed_when: false
+          when: deploy_release_previous | length > 0 and deploy_release_previous != deploy_release_id
+
+        - name: Fail the deployment
+          ansible.builtin.fail:
+            msg: >-
+              {{ deploy_release_ref }} did not come up (see journalctl _SYSTEMD_USER_UNIT={{ app_name }}.service);
+              {{ ('rolled back to ' ~ deploy_release_previous ~ ', which '
+                  ~ ('answers /healthz' if deploy_release_health_back.status | default(0) == 200 else 'does NOT answer /healthz either'))
+                 if deploy_release_previous | length > 0 and deploy_release_previous != deploy_release_id
+                 else 'no previous tag to roll back to' }}
+
+    - name: Prune old tags
+      when: deploy_release_prune | bool
+      block:
+        - name: Look for the deploy history
+          ansible.builtin.stat:
+            path: "{{ deploy_release_history }}"
+          register: deploy_release_history_file
+
+        - name: Read the deploy history
+          ansible.builtin.slurp:
+            path: "{{ deploy_release_history }}"
+          register: deploy_release_history_old
+          when: deploy_release_history_file.stat.exists
+
+        # Newest last; the live tag is always kept.
+        - name: Record this tag
+          ansible.builtin.copy:
+            content: "{{ (deploy_release_kept + ['']) | join('\n') }}"
+            dest: "{{ deploy_release_history }}"
+            mode: "0600"
+          vars:
+            deploy_release_seen: >-
+              {{ (deploy_release_history_old.content | b64decode).splitlines() | select | list
+                 if deploy_release_history_file.stat.exists else [] }}
+            deploy_release_kept: >-
+              {{ ((deploy_release_seen | reject('equalto', deploy_release_id) | list) + [deploy_release_id])[-(deploy_release_keep | int):] }}
+
+        - name: List the pulled tags
+          ansible.builtin.command: podman images --format {{ '{{.Tag}}' }} --filter reference={{ app_image }}
+          register: deploy_release_pulled
+          changed_when: false
+
+        - name: Read the deploy history back
+          ansible.builtin.slurp:
+            path: "{{ deploy_release_history }}"
+          register: deploy_release_history_new
+
+        - name: Remove tags that are no longer kept
+          ansible.builtin.command: podman rmi {{ app_image }}:{{ item }}
+          changed_when: true
+          loop: >-
+            {{ deploy_release_pulled.stdout_lines | reject('equalto', '<none>')
+               | reject('in', (deploy_release_history_new.content | b64decode).splitlines() | select | list) | list }}
+
+        - name: Remove dangling image layers
+          ansible.builtin.command: podman image prune --force
+          register: deploy_release_prune_out
+          changed_when: deploy_release_prune_out.stdout | length > 0

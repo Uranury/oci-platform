@@ -1,16 +1,15 @@
 ---
-# Where the binary comes from:
-#   - deploy_release_binary empty (default): build it on the controller with
-#     CGO_ENABLED=0 GOOS=linux GOARCH=<deploy_release_goarch> from the repository root;
-#   - deploy_release_binary set: use that file, e.g. the CI artifact fetched with
-#     gh run download <run-id> -n tsis1linux-<sha> -D /tmp/rel
-deploy_release_binary: ""
-# Release directory name. Default: git describe --always --dirty
-deploy_release_version: ""
+# Image tag to deploy (app_image in group_vars/app.yml). Default: the newest
+# v* tag in the controller's checkout (git describe), which CI's publish job
+# pushes for every green master push. Never latest.
+#   -e deploy_release_tag=v1.32.0
+deploy_release_tag: ""
 deploy_release_source_dir: "{{ playbook_dir }}/.."
-deploy_release_build_dir: "{{ playbook_dir }}/.build"
+# Check that the tag is on the registry before touching the VM. false only
+# for an image that exists locally on the VM but not on the registry (tests).
+deploy_release_check_registry: true
+# Tags kept pulled on the VM, the live one included (the rest are removed).
 deploy_release_keep: 5
 deploy_release_prune: true
-# Go architecture of the build. Default: from the first target's facts
-# (aarch64 -> arm64 on OCI, x86_64 -> amd64 on a local VM).
-deploy_release_goarch: "{{ {'aarch64': 'arm64', 'x86_64': 'amd64'}[ansible_facts.architecture] }}"
+# Where the role remembers which tags it deployed, newest last.
+deploy_release_history: "{{ app_home }}/deployed-tags"

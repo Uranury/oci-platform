@@ -1,3 +1,5 @@
 # {{ ansible_managed }}
 # Automation bot: restart the API, nothing else. Exact command, no wildcards.
-%{{ deploy_group }} ALL=(root) NOPASSWD: /usr/bin/systemctl restart {{ app_name }}.service
+# The API is a user unit of {{ app_name }} (rootless Podman): reach that user's
+# manager with --machine=<user>@ (systemd 248+), as root.
+%{{ deploy_group }} ALL=(root) NOPASSWD: /usr/bin/systemctl --user --machine={{ app_name }}@ restart {{ app_name }}.service
