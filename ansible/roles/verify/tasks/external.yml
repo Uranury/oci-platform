@@ -46,11 +46,12 @@
     path: "{{ deploy_ssh_key | expanduser }}"
   register: verify_deploy_key
 
-- name: "SSH: the deploy bot logs in with its key, can write releases, has no sudo"
+- name: "SSH: the deploy bot logs in with its key, may restart the API, has no other sudo"
   ansible.builtin.command: >-
     ssh -o BatchMode=yes -o ConnectTimeout=5 -o IdentitiesOnly=yes
     -i {{ deploy_ssh_key | expanduser }} {{ deploy_user }}@{{ verify_ip }}
-    'test -w {{ app_dir }}/releases && ! sudo -n true 2>/dev/null'
+    'sudo -n -l /usr/bin/systemctl --user --machine={{ verify_app.app_name }}@ restart {{ verify_app.app_name }}.service >/dev/null
+    && ! sudo -n true 2>/dev/null'
   changed_when: false
   when: verify_deploy_key.stat.exists
 

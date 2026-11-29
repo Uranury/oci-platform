@@ -1,0 +1,29 @@
+# {{ ansible_managed }}
+# Quadlet unit: the user generator turns it into {{ app_name }}.service, a user
+# unit of {{ app_name }} (systemctl --user, started at boot through linger).
+# Written by the deploy_release role: the tag changes with each deploy.
+[Unit]
+Description=tsis1Linux workout tracker (Overlift), {{ deploy_release_unit_tag }}
+
+[Container]
+ContainerName={{ app_name }}
+Image={{ app_image }}:{{ deploy_release_unit_tag }}
+# Pulled by deploy_release before the unit names it; a restart never pulls.
+Pull=never
+# The VM's own network stack: the API binds 127.0.0.1:{{ app_port }} (env file)
+# for nginx, and its connections to the database come from this VM's own
+# address, which pg_hba and the database's firewall rule allow.
+Network=host
+EnvironmentFile={{ app_env_file }}
+# The API writes nothing; the image is distroless and runs as uid 65532,
+# which rootless Podman maps to a subordinate uid on the host.
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

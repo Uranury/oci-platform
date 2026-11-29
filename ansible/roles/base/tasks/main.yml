@@ -27,6 +27,8 @@
       - nftables
       - cron
       - python3-apt
+      - iptables       # the firewall role flushes the image's iptables rules;
+                       # minimized Ubuntu (the lab) ships without it
     state: present
 
 # SIS #3: rpcbind listened on port 111 on all interfaces; nothing uses NFS.

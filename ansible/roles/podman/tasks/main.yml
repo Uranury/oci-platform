@@ -1,0 +1,82 @@
+---
+# Rootless Podman for the service accounts in podman_users. Each one gets a
+# subordinate id range, lingering (its systemd user manager runs from boot,
+# without a login, so its Quadlet units start at boot) and a Quadlet
+# directory. The accounts themselves come from the users role.
+- name: Install Podman
+  ansible.builtin.apt:
+    name:
+      - podman     # pulls in crun, conmon, netavark
+      - uidmap     # newuidmap/newgidmap, for the subordinate ids
+    state: present
+
+- name: Read the local users
+  ansible.builtin.getent:
+    database: passwd
+
+- name: Check that the service accounts exist (users role)
+  ansible.builtin.assert:
+    that: item.name in ansible_facts.getent_passwd
+    fail_msg: "{{ item.name }} is missing: run the users role first"
+    quiet: true
+  loop: "{{ podman_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# Ubuntu's useradd gives system accounts no range; rootless Podman needs one
+# to map the container's non-root uids (the API image runs as 65532).
+- name: Give each account a subordinate id range
+  ansible.builtin.lineinfile:
+    path: "{{ item[1] }}"
+    regexp: "^{{ item[0].name }}:"
+    line: "{{ item[0].name }}:{{ item[0].subid_start }}:65536"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ podman_users | product(['/etc/subuid', '/etc/subgid']) | list }}"
+  loop_control:
+    label: "{{ item[1] }} {{ item[0].name }}"
+
+# useradd allocates login users' ranges from 100000 up and skips taken
+# ones, so an overlap would only come from a hand edit or a bad subid_start.
+- name: Check that no two subordinate id ranges overlap
+  ansible.builtin.shell: |
+    set -o pipefail
+    awk -F: 'NF == 3 { print $2, $2 + $3 - 1, $1 }' {{ item }} | sort -n |
+      awk 'NR > 1 && $1 <= end { print prev " and " $3 " overlap"; bad = 1 }
+           { if ($2 > end) end = $2; prev = $3 } END { exit bad }'
+  args:
+    executable: /bin/bash
+  register: podman_overlap
+  changed_when: false
+  failed_when: podman_overlap.rc != 0
+  loop: [/etc/subuid, /etc/subgid]
+
+- name: Let each account's user manager run without a login (linger)
+  ansible.builtin.command: loginctl enable-linger {{ item.name }}
+  args:
+    creates: /var/lib/systemd/linger/{{ item.name }}
+  loop: "{{ podman_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# Lingering starts it at boot; on the first run, start it now so the roles
+# after this one can talk to it (systemctl --user needs /run/user/<uid>).
+- name: Start each account's user manager
+  ansible.builtin.systemd_service:
+    name: user@{{ ansible_facts.getent_passwd[item.name][1] }}.service
+    state: started
+  loop: "{{ podman_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Create each account's Quadlet directory
+  ansible.builtin.file:
+    path: "{{ ansible_facts.getent_passwd[item[0].name][4] }}/{{ item[1] }}"
+    state: directory
+    owner: "{{ item[0].name }}"
+    group: "{{ ansible_facts.getent_passwd[item[0].name][2] }}"
+    mode: "0700"
+  loop: "{{ podman_users | product(['.config', '.config/containers', '.config/containers/systemd']) | list }}"
+  loop_control:
+    label: "{{ item[0].name }} ~/{{ item[1] }}"

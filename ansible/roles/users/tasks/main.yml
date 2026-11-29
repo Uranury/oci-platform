@@ -40,13 +40,25 @@
     system: true
   when: "'app' in group_names"
 
-- name: Create the API service account (no login shell, no home)
+# Rootless Podman keeps the image store and runtime state under the home
+# (~/.local/share/containers), so the account gets one, outside /home.
+- name: Create the API service account (no login shell)
   ansible.builtin.user:
     name: "{{ app_name }}"
     group: "{{ app_name }}"
     system: true
-    create_home: false
+    home: "{{ app_home }}"
+    create_home: true
     shell: /usr/sbin/nologin
+  when: "'app' in group_names"
+
+- name: Keep the API account's home private
+  ansible.builtin.file:
+    path: "{{ app_home }}"
+    state: directory
+    owner: "{{ app_name }}"
+    group: "{{ app_name }}"
+    mode: "0750"
   when: "'app' in group_names"
 
 - name: Check that the deploy bot does not exist on the database server

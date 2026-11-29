@@ -61,5 +61,21 @@ imds_allowed_users:
   - ocarun
 imds_guard_table: "{{ app_name }}-imds"
 
-# deploy_release role
+# The API runs as a rootless Podman container (Quadlet user unit) under
+# app_name, whose home holds the image store.
+app_home: /var/lib/{{ app_name }}
+# Public, multi-arch, published by CI's publish job. Deploys pin a version
+# tag (deploy_release), never latest.
+app_image: ghcr.io/uranury/oci-platform
+# Its Quadlet unit (written by deploy_release)
+app_quadlet_file: "{{ app_home }}/.config/containers/systemd/{{ app_name }}.container"
+
+# podman role: service accounts that run rootless containers. Each gets this
+# subordinate uid/gid range (65536 ids): uid 0 in the container is the
+# account itself, uid N > 0 is subid_start + N - 1 on the host. Kept far above
+# useradd's own allocations (100000 + 65536 per login user).
+podman_users:
+  - { name: "{{ app_name }}", subid_start: 1000000 }
+
+# deploy_release role: image tags kept pulled for a quick rollback
 deploy_release_keep: 5

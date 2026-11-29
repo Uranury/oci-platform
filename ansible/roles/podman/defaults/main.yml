@@ -1,0 +1,5 @@
+---
+# Accounts that run rootless containers (set per group):
+#   - { name: <user>, subid_start: <first host id of its 65536-id range> }
+# The ranges must not overlap each other or the login users' ranges.
+podman_users: []

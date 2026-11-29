@@ -1,11 +1,12 @@
 ---
-- name: Reload systemd
-  ansible.builtin.systemd_service:
-    daemon_reload: true
-
-# Nothing to restart before the first release is installed.
+# Nothing to restart before deploy_release has written the unit.
 - name: Restart the API
   ansible.builtin.systemd_service:
-    name: "{{ app_name }}"
+    name: "{{ app_name }}.service"
+    scope: user
     state: restarted
-  when: app_binary.stat.exists
+  become: true
+  become_user: "{{ app_name }}"
+  environment:
+    XDG_RUNTIME_DIR: /run/user/{{ ansible_facts.getent_passwd[app_name][1] }}
+  when: app_unit.stat.exists
