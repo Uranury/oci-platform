@@ -1,4 +1,4 @@
-# Used by BuildKit for local/Dockerfile (build context is the repo root).
+# Build context for ./Dockerfile (the repo root).
 # Only what `go build ./cmd/app` needs goes in.
 *
 !go.mod
@@ -9,7 +9,7 @@
 !pkg/
 !web/
 **/*_test.go
-# The frontend is built inside the image (local/Dockerfile's web stage);
+# The frontend is built inside the image (the Dockerfile's web stage);
 # host node_modules (platform-specific binaries) and dist stay out.
 web/node_modules/
 web/dist/app/
