@@ -3,7 +3,7 @@
 //
 // The frontend is a Vite project in this directory (Svelte + TypeScript).
 // `npm run build` writes it to dist/app, which is embedded below; release
-// builds (CI, ansible/, local/Dockerfile) always run it before `go build`.
+// builds (CI, ansible/, the Dockerfile) always run it before `go build`.
 // dist/.gitkeep is committed so a plain `go build` still compiles without
 // Node; such a binary serves notbuilt/ instead.
 package web

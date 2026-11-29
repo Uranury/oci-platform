@@ -184,6 +184,29 @@ jobs:
       - name: ansible-lint
         run: ansible-lint site.yml restore.yml
 
+  # The container image (./Dockerfile) for linux/amd64 and linux/arm64:
+  # production is A1 (arm64), the rehearsal pair and the capacity fallback
+  # are E2.1.Micro (amd64). Built on every PR so a broken image blocks the
+  # merge; pushed only by the publish job below, from this job's cache. No
+  # QEMU: the build stages run natively and Go cross-compiles.
+  image:
+    name: Build container image
+    runs-on: ubuntu-latest
+    needs: [test, lint, frontend]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build linux/amd64 + linux/arm64
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
   # Tags every green push to master with the next semver, so releases are
   # named v1.4.0 instead of a commit hash (the deploy playbook names
   # releases after `git describe`). The bump comes from the commits since
@@ -192,10 +215,12 @@ jobs:
   tag:
     name: Tag release
     runs-on: ubuntu-latest
-    needs: [test, lint, sqlc, frontend, build, ansible]
+    needs: [test, lint, sqlc, frontend, build, ansible, image]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.version.outputs.next }}
     concurrency:
       group: tag-release
       cancel-in-progress: false
@@ -210,6 +235,8 @@ jobs:
           set -euo pipefail
           if git tag --points-at HEAD | grep -q '^v'; then
             echo "HEAD is already tagged: $(git tag --points-at HEAD | tr '\n' ' ')"
+            # A re-run still publishes the image under the existing version.
+            echo "next=$(git tag --points-at HEAD --list 'v*' --sort=-v:refname | head -n1)" >> "$GITHUB_OUTPUT"
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -247,3 +274,53 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$NEXT" -m "Release $NEXT (${GITHUB_SHA::7})"
           git push origin "$NEXT"
+
+  # Pushes the image to GHCR under the release version, sha-<short> and
+  # latest. GITHUB_TOKEN is enough (no secret); the package is public, so
+  # the VMs pull without credentials. Deploys pin the version, never latest.
+  # In the same run as the tag job on purpose: a tag pushed with
+  # GITHUB_TOKEN doesn't start other workflows.
+  publish:
+    name: Publish container image
+    runs-on: ubuntu-latest
+    needs: [tag]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    permissions:
+      contents: read
+      packages: write
+    # One at a time, in order, so an older run can't move latest back.
+    concurrency:
+      group: publish-image
+      cancel-in-progress: false
+    env:
+      IMAGE: ghcr.io/uranury/oci-platform
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Short commit hash
+        id: sha
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # The stages come from the image job's cache; only the labels differ.
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          cache-from: type=gha
+          build-args: |
+            VERSION=${{ needs.tag.outputs.version }}
+            REVISION=${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE }}:${{ needs.tag.outputs.version }}
+            ${{ env.IMAGE }}:sha-${{ steps.sha.outputs.short }}
+            ${{ env.IMAGE }}:latest

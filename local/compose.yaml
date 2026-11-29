@@ -34,7 +34,7 @@ services:
   app:
     build:
       context: ..
-      dockerfile: local/Dockerfile
+      dockerfile: Dockerfile
     environment:
       DATABASE_URL: postgres://liftlog:liftlog@db:5432/liftlog?sslmode=disable
       JWT_SECRET: local-dev-only-secret-not-for-production
