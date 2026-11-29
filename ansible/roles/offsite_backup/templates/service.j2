@@ -8,10 +8,16 @@ After=network-online.target
 Type=oneshot
 EnvironmentFile={{ offsite_backup_env_file }}
 ExecStart=/usr/local/bin/{{ app_name }}-offsite-backup.sh
-# A throwaway user with no access to anything else on the machine; it only
-# needs the network (database, metadata service, Object Storage) and /tmp.
-DynamicUser=yes
+# An account that owns nothing on the machine; it only needs the network
+# (database, metadata service, Object Storage) and its own /tmp. A fixed user,
+# not DynamicUser, because imds_guard lets only listed uids reach the metadata
+# service and a dynamic uid isn't known in advance. The rest of DynamicUser's
+# sandbox is spelled out below.
+User={{ offsite_backup_user }}
+Group={{ offsite_backup_user }}
 PrivateTmp=yes
+RemoveIPC=yes
+RestrictSUIDSGID=yes
 Environment=HOME=/tmp
 UMask=0077
 ProtectSystem=strict

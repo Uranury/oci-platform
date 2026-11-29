@@ -1,0 +1,31 @@
+# {{ ansible_managed }}
+# Only these users may reach the metadata service on tcp/80 (and so fetch the
+# VM's instance-principal credentials):
+{% for user in imds_guard_users %}
+#   {{ '%-6s' | format(ansible_facts.getent_passwd[user][1]) }} {{ user }}
+{% endfor %}
+# Everyone else gets a TCP reset, logged at most 6 times a minute.
+# Declare, delete and redefine, as in the firewall role's table.
+table inet {{ imds_guard_table }}
+delete table inet {{ imds_guard_table }}
+table inet {{ imds_guard_table }} {
+	set allowed_uids {
+		type uid
+		elements = { {{ imds_guard_users | map('extract', ansible_facts.getent_passwd) | map(attribute=1) | join(', ') }} }
+	}
+
+	chain output {
+		type filter hook output priority 0; policy accept;
+		# The second address is the service's IPv6 one, used if the VCN gets IPv6.
+		ip daddr 169.254.169.254 tcp dport 80 jump metadata
+		ip6 daddr fd00:c1::a9fe:a9fe tcp dport 80 jump metadata
+	}
+
+	chain metadata {
+		# The rest of an allowed connection (some of it is sent with no socket).
+		ct state established,related accept
+		meta skuid @allowed_uids accept
+		limit rate 6/minute log prefix "imds-denied: " flags skuid
+		reject with tcp reset
+	}
+}
