@@ -1,9 +1,10 @@
 # tsis1linux: Ansible
 
 One playbook, `site.yml`, takes two plain Ubuntu 24.04 ARM64 VMs on OCI to the
-current state of `mainapp` (nginx + Go API) and `main-db` (PostgreSQL 16 +
-backups), then runs smoke tests. It replaces the scripts in `../deploy/` and
-`../local/scripts/`, plus the manual steps from the SIS #1–#3 reports.
+current state of `mainapp` (nginx + the API as a rootless Podman container)
+and `main-db` (PostgreSQL 16 + backups), then runs smoke tests. It replaces
+the scripts in `../deploy/` and `../local/scripts/`, plus the manual steps
+from the SIS #1–#3 reports.
 
 ## Layout
 
@@ -38,10 +39,12 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 | `postgresql` | db | SIS #1 report 3.5 (manual) |
 | `backup` | db | `setup-fs.sh db` |
 | `nginx` | app | manual install + site from `setup-fs.sh app` (`nginx -t` before reload); HTTPS with a Let's Encrypt certificate (certbot) |
-| `app` | app | `setup-fs.sh app` + `enable-service.sh` |
+| `native_guard` | app | new: refuses a host that still runs the native API (runs first; the Podman roles are for fresh VMs) |
+| `podman` | app | new: Podman, subordinate uid/gid ranges, linger and the Quadlet directory for `podman_users` |
+| `app` | app | `setup-fs.sh app`: the environment file (0640 `root:tsis1linux`, read by Podman) |
 | `offsite_backup` | app | new: nightly `pg_dump` to OCI Object Storage (`infra/`), systemd timer |
 | `imds_guard` | app | new: nftables output rule, only listed users may reach the metadata service (`nft -c` first) |
-| `deploy_release` | app | `local/scripts/push-release.sh` + `activate-release.sh` (+ keep last 5) |
+| `deploy_release` | app | `push-release.sh` + `activate-release.sh`: pull an image tag, point the Quadlet unit at it, health check, roll back on failure, keep the last 5 tags |
 | `acl` | all | `setup-perms.sh` (runs last in each play) |
 | `bootstrap_cleanup` | all | SIS #3 §6: remove the `ubuntu` login |
 | `verify` | all + controller | `verify.sh` + `local/scripts/smoke.sh` |
@@ -50,7 +53,9 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 
 - Ansible (ansible-core 2.16+) and the collections:
   `ansible-galaxy collection install -r requirements.yml`
-- Go (the playbook builds the linux/arm64 binary itself), git
+- git, with the release tags fetched (`git fetch --tags`): by default the
+  playbook deploys the newest `v*` tag in the checkout (`git describe`). The
+  image itself comes from GHCR, built by CI, so no Go or Node is needed
 - A CA bundle for Ansible's Python: the smoke tests call the site over HTTPS
   and check its certificate. A python.org Python on macOS ships none
   (`CERTIFICATE_VERIFY_FAILED` even for google.com): run its
@@ -76,7 +81,7 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 | `-e` | `tls_staging=true` | get an untrusted certificate from Let's Encrypt staging (no rate limits) to try the setup; the next run without it swaps in a real one |
 | `-e` | `bootstrap_user=ubuntu` | first run only: log in as the cloud image user |
 | `-e` | `apt_online=true` | while main-db has its temporary public IP |
-| `-e` | `deploy_release_binary=/path/tsis1linux` | deploy a prebuilt binary (e.g. the CI artifact) instead of building |
+| `-e` | `deploy_release_tag=v1.32.0` | deploy this image tag instead of the newest `v*` tag in the checkout; never `latest` |
 
 ## Bootstrapping new VMs
 
@@ -100,7 +105,7 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 
    On the way the playbook creates `alibi`, checks that `alibi` can log in,
    hardens sshd, applies the firewall, installs everything, deploys the
-   current commit, then logs in as `alibi` and deletes the `ubuntu` account.
+   newest release tag, then logs in as `alibi` and deletes the `ubuntu` account.
 5. Remove the temporary public IP from main-db in the OCI console.
 6. Every later run (as `alibi`) must change nothing:
 
@@ -108,7 +113,7 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
    scripts/check-idempotence.sh --ask-vault-pass
    ```
 
-   Run it from the same commit as step 4: a new commit is a new release.
+   Run it with the same tags fetched as step 4: a newer tag is a new deploy.
 7. Reboot test: reboot both VMs, then run only the tests:
 
    ```
@@ -119,7 +124,8 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 
 ```
 ansible-playbook site.yml --ask-vault-pass --tags verify       # smoke tests only
-ansible-playbook site.yml --ask-vault-pass --tags deploy       # build + deploy the current commit
+ansible-playbook site.yml --ask-vault-pass --tags deploy       # deploy the newest v* tag (git fetch --tags first)
+ansible-playbook site.yml --ask-vault-pass --tags deploy -e deploy_release_tag=v1.31.0   # a given tag, e.g. back to an older one
 ansible-playbook site.yml --ask-vault-pass --check --diff      # dry run
 ansible-playbook site.yml restore.yml --syntax-check && ansible-lint site.yml restore.yml
 
@@ -159,14 +165,33 @@ ssh mainapp sudo systemctl start tsis1linux-offsite-backup.service      # off-si
   The OCI security list and NSGs remain the outer layer.
 - **ACLs last.** Every module that rewrites a file replaces its inode and loses
   its ACL, so `acl` runs after `sudoers` and `postgresql`.
-- **Release source.** By default the playbook builds the frontend
-  (`npm ci && npm run build` in `web/`, so the laptop needs Node, see
-  `web/.nvmrc`) and then the binary on the laptop
-  (`CGO_ENABLED=0 GOOS=linux GOARCH=arm64`, `-trimpath`, so the same commit gives
-  the same bytes) and names the release `git describe --always --dirty`. To
-  deploy the GitHub Actions artifact instead:
-  `gh run download <run-id> -n tsis1linux-<sha> -D /tmp/rel` and
-  `-e deploy_release_binary=/tmp/rel/tsis1linux -e deploy_release_version=<sha>`.
+- **The API in rootless Podman.** The API is the public multi-arch image
+  `ghcr.io/uranury/oci-platform` (`app_image`), which CI pushes for every
+  release tag. It runs as a Quadlet user unit of the `tsis1linux` account
+  (`~/.config/containers/systemd/tsis1linux.container` under
+  `/var/lib/tsis1linux`), started at boot through linger, so neither Podman
+  nor the container has root. The image runs as uid 65532, which the account's
+  subordinate range (`podman_users`, from 1000000) maps to host uid 1065531.
+  `Network=host`, so the API binds 127.0.0.1:8080 for nginx (`LISTEN_HOST` in
+  the environment file) and its database connections come from the VM's own
+  address, which `pg_hba` and main-db's firewall allow. Read-only root
+  filesystem, no capabilities, `NoNewPrivileges`. Manage it as that user:
+  `sudo systemctl --user --machine=tsis1linux@ status tsis1linux` and
+  `sudo journalctl _SYSTEMD_USER_UNIT=tsis1linux.service`.
+- **Deploys.** `deploy_release` takes a tag, never `latest`: checks on the
+  laptop that GHCR has it (before touching the VM), pulls it while the old
+  container keeps serving, points the unit's `Image=` at it, restarts and waits
+  for `/healthz`. If the new tag doesn't come up, it points the unit back at
+  the previous tag, restarts that and fails the play. A restart never pulls
+  (`Pull=never`). The last `deploy_release_keep` tags stay pulled for a quick
+  rollback; older ones are removed. The deploy bot may only run
+  `systemctl --user --machine=tsis1linux@ restart tsis1linux.service`.
+- **Fresh VMs only.** `native_guard` stops the app play on a host that still
+  has the native API (`/etc/systemd/system/tsis1linux.service` or
+  `/opt/tsis1linux/current`): two APIs would fight for port 8080. Rebuild the
+  VM (dump, recreate, restore) instead of converting it. Today's mainapp is
+  still native, so until the rebuild, run Ansible against production from the
+  last commit before the Podman roles (`83782e3`), e.g. in a worktree.
 - **Off-site backups.** main-db has no public IP, and this tenancy allows no
   service or NAT gateway, so it can't reach Object Storage. mainapp makes the
   off-site copy instead: `pg_dump` (the server's major version, so main-db's
@@ -185,16 +210,17 @@ ssh mainapp sudo systemctl start tsis1linux-offsite-backup.service      # off-si
   nftables output table that lets through only `imds_allowed_users`
   (`group_vars/app.yml`: root, the backup user and the Oracle Cloud Agent's
   `snap_daemon` and `ocarun`) and resets everyone else's connection,
-  including the API's, logging `imds-denied:` to the kernel log. Root stays
+  including the API's (both the `tsis1linux` uid and the container's
+  subordinate uid), logging `imds-denied:` to the kernel log. Root stays
   allowed because it could remove the rule anyway. DNS and NTP use the same
   address on other ports and are untouched. The rule holds numeric uids
   resolved at run time, so re-run the role if one of those users is
   recreated. `verify` checks the API's user is refused and the backup user
   gets through.
-  `restore.yml` downloads on the laptop with your own OCI session (main-db
+- **Restores.** `restore.yml` downloads on the laptop with your own OCI session (main-db
   can't reach the bucket, mainapp may not read it) and copies the dump to
-  main-db; it picks the newest by upload time, which the uploader can't fake. `verify` checks the newest
-  off-site dump is under 26 hours old. The bucket, IAM and tag are in `infra/`.
-- **Out of scope.** The VMs, VCN, security list and NSGs are created by hand in
-  the OCI console (no `oracle.oci` collection); `infra/` (OpenTofu) holds the
-  backup bucket and its IAM so far.
+  main-db; it picks the newest by upload time, which the uploader can't
+  fake. `verify` checks the newest off-site dump is under 26 hours old. The bucket, IAM and tag are in `infra/`.
+- **Out of scope.** Everything outside the VMs is OpenTofu's (`infra/`): the
+  network, NSGs, both VMs, mainapp's reserved IP and the backup bucket with
+  its IAM. Ansible only configures what runs inside the VMs.
