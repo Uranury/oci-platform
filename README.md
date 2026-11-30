@@ -93,7 +93,7 @@ go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1   # once
 sqlc generate
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of the above on every push and PR to `master`, plus `sqlc diff` (fails if generated code is stale), `npm run check` and a frontend build, ansible-lint, and a linux/arm64 release build with the frontend embedded. Every green push to `master` is tagged with the next version (`feat:` → minor, `fix:`/other → patch, `type!:` / `BREAKING CHANGE` → major), so deploys are named after the tag.
+CI (`.github/workflows/ci.yml`) runs all of the above on every push and PR to `master`, plus `sqlc diff` (fails if generated code is stale), `npm run check` and a frontend build, ansible-lint, a linux/arm64 release build with the frontend embedded, and the container image for amd64 + arm64. Every green push to `master` is tagged with the next version (`feat:` → minor, `fix:`/other → patch, `type!:` / `BREAKING CHANGE` → major) and the image is published as `ghcr.io/uranury/oci-platform:<tag>`; the Ansible roles run it under rootless Podman (see `ansible/README.md`).
 
 ## Project layout
 
