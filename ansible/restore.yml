@@ -88,6 +88,7 @@
     # PostgreSQL runs in a rootless container (postgresql role): every client
     # command runs inside it as its postgres user, the dump is fed on stdin.
     - name: Restore, check, clean up
+      become: true
       become_user: "{{ pg_user }}"
       environment:
         XDG_RUNTIME_DIR: /run/user/{{ ansible_facts.getent_passwd[pg_user][1] }}
@@ -97,6 +98,7 @@
         - name: Make a temporary file for the dump
           ansible.builtin.tempfile:
             suffix: .dump
+          become: true
           become_user: root
           register: restore_db_tmp
 
@@ -107,6 +109,7 @@
             owner: "{{ pg_user }}"
             group: "{{ pg_user }}"
             mode: "0600"
+          become: true
           become_user: root
 
         - name: "Real restore: check that the app database is empty"
@@ -178,6 +181,7 @@
           ansible.builtin.file:
             path: "{{ restore_db_tmp.path }}"
             state: absent
+          become: true
           become_user: root
           when: restore_db_tmp.path is defined
 
