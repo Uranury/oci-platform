@@ -38,7 +38,13 @@ def k6_stats(path):
 
 def pgbench_stats(path):
     # Per-transaction log: client_id transaction_no time_us script_no epoch epoch_us
-    lat = sorted(int(line.split()[2]) / 1000 for line in path.read_text().splitlines() if line.strip())
+    # time_us isn't usable: pgbench logs many fast transactions as 0 and, with
+    # -C, leaves out the reconnect. One client in a closed loop, so the gap
+    # between consecutive completions (epoch, epoch_us) is the time per
+    # transaction, reconnect included; the first transaction has no gap.
+    done = [int(f[4]) * 1_000_000 + int(f[5])
+            for f in (line.split() for line in path.read_text().splitlines()) if f]
+    lat = sorted((b - a) / 1000 for a, b in zip(done, done[1:]))
     return {"p50": percentile(lat, 50), "p95": percentile(lat, 95),
             "p99": percentile(lat, 99), "n": len(lat)}
 

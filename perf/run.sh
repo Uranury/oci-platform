@@ -44,7 +44,8 @@ mkdir -p "$OUT"
 echo "results: $OUT"
 
 container_mode() {  # <host> <account> <container>: its network mode
-    ssh_to "$1" "sudo runuser -u $2 -- env XDG_RUNTIME_DIR=/run/user/\$(id -u $2) \
+    # cd /: podman exits if it can't enter the admin's home (0750) as <account>.
+    ssh_to "$1" "cd / && sudo runuser -u $2 -- env XDG_RUNTIME_DIR=/run/user/\$(id -u $2) \
         podman inspect $3 --format '{{.HostConfig.NetworkMode}}'"
 }
 
