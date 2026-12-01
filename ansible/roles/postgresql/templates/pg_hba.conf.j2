@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+# First match wins. Mounted read-only into the container (hba_file).
+# TYPE   DATABASE         USER             ADDRESS                   METHOD
+# The superuser, inside the container only (podman exec -u postgres).
+local    all              postgres                                   peer
+# The app role over the container's own socket (the role checks its password).
+local    {{ db_name }}    {{ db_user }}                              scram-sha-256
+# The API, from the application server only, over TLS only.
+hostssl  {{ db_name }}    {{ db_user }}    {{ app_private_ip }}/32   scram-sha-256

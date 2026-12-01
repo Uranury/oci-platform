@@ -1,24 +1,29 @@
 ---
 # The Podman roles are for freshly built VMs only (step 6 rebuilds both and
-# moves the data by dump + restore). A host that still runs the native API,
-# as today's mainapp does, would end up with two APIs fighting for port 8080,
-# so stop before touching anything. Rebuild the VM instead of converting it.
-#
-# 5b adds main-db's check (Ubuntu's postgresql.service vs the container on 5432).
-- name: Look for the native API (systemd unit, release symlink)
+# moves the data by dump + restore). A host that still runs the native setup,
+# as today's servers do, would end up with two services fighting for a port
+# (the native API vs the container on 8080, Ubuntu's postgresql vs the
+# container on 5432), so stop before touching anything. Rebuild the VM
+# instead of converting it.
+- name: Look for the native API or PostgreSQL
   ansible.builtin.stat:
     path: "{{ item }}"
   register: native_guard_paths
-  loop:
-    - /etc/systemd/system/{{ app_name }}.service
-    - /opt/{{ app_name }}/current
+  loop: "{{ (native_guard_app if 'app' in group_names else []) + (native_guard_db if 'db' in group_names else []) }}"
+  vars:
+    native_guard_app:
+      - /etc/systemd/system/{{ app_name }}.service
+      - /opt/{{ app_name }}/current
+    native_guard_db:
+      - /usr/lib/systemd/system/postgresql.service
+      - /etc/postgresql
 
 - name: Refuse a host that still has the native setup
   ansible.builtin.assert:
     that: native_guard_found | length == 0
     fail_msg: >-
-      {{ inventory_hostname }} still has the native API ({{ native_guard_found | join(', ') }}).
-      These roles run the API as a Podman container and are meant for a fresh VM:
+      {{ inventory_hostname }} still has the native setup ({{ native_guard_found | join(', ') }}).
+      These roles run the API and PostgreSQL as Podman containers and are meant for a fresh VM:
       rebuild it (dump, recreate, restore) instead of converting it in place.
     quiet: true
   vars:

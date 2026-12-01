@@ -1,69 +1,168 @@
 ---
-# Replaces the manual steps of the SIS #1 report, section 3.5.
-- name: Install PostgreSQL and the Python driver Ansible needs
-  ansible.builtin.apt:
-    name:
-      - postgresql
-      - python3-psycopg2
-    state: present
+# PostgreSQL as a rootless Podman container: a Quadlet user unit of pg_user
+# (podman role), the official image pinned to a minor, data on a named volume,
+# host networking. Replaces Ubuntu's package (SIS #1 report, section 3.5).
+- name: Read the local users
+  ansible.builtin.getent:
+    database: passwd
 
-- name: Listen on localhost and the private address only
-  ansible.builtin.lineinfile:
-    path: "{{ pg_conf_dir }}/postgresql.conf"
-    regexp: '^#?listen_addresses\s*='
-    line: "listen_addresses = '{{ pg_listen_addresses }}'"
-  notify: Restart postgresql
+# Files the server process must read get this group: the container's
+# postgres gid as it appears on the host (podman_users in group_vars/db.yml).
+- name: Set the database facts
+  ansible.builtin.set_fact:
+    pg_uid: "{{ ansible_facts.getent_passwd[pg_user][1] }}"
+    pg_server_gid: "{{ (podman_users | selectattr('name', 'equalto', pg_user) | first).subid_start | int + pg_container_id - 1 }}"
 
-# The package's snakeoil certificate is what gives sslmode=require its TLS 1.3.
-- name: Keep TLS on
-  ansible.builtin.lineinfile:
-    path: "{{ pg_conf_dir }}/postgresql.conf"
-    regexp: '^#?ssl\s*='
-    line: ssl = on
-  notify: Restart postgresql
+# Owner pg_user is root inside the container. Postgres accepts a key owned by
+# root with mode 0640 when its own group may read it.
+- name: Create the configuration directory
+  ansible.builtin.file:
+    path: "{{ pg_conf_dir }}"
+    state: directory
+    owner: "{{ pg_user }}"
+    group: "{{ pg_server_gid }}"
+    mode: "0750"
 
-# lineinfile rather than postgresql_pg_hba: it appends one line and leaves the
-# package's rules, their order and their comments untouched.
-- name: Let appuser reach appdb from the application server only
-  ansible.builtin.lineinfile:
-    path: "{{ pg_conf_dir }}/pg_hba.conf"
-    regexp: '^host\s+{{ db_name }}\s+{{ db_user }}\s'
-    line: host {{ db_name }} {{ db_user }} {{ app_private_ip }}/32 scram-sha-256
-  notify: Reload postgresql
+- name: Install pg_hba.conf
+  ansible.builtin.template:
+    src: pg_hba.conf.j2
+    dest: "{{ pg_conf_dir }}/pg_hba.conf"
+    owner: "{{ pg_user }}"
+    group: "{{ pg_server_gid }}"
+    mode: "0640"
+  register: pg_hba
 
-- name: Start PostgreSQL and enable it at boot
-  ansible.builtin.systemd_service:
-    name: postgresql
-    state: started
-    enabled: true
+# sslmode=require (the API's DATABASE_URL) needs TLS, not a trusted issuer.
+- name: Create a self-signed TLS certificate
+  ansible.builtin.command: >-
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN={{ inventory_hostname }}
+    -keyout {{ pg_conf_dir }}/server.key -out {{ pg_conf_dir }}/server.crt
+  args:
+    creates: "{{ pg_conf_dir }}/server.crt"
+  register: pg_tls
 
-- name: Apply configuration changes before creating the role
-  ansible.builtin.meta: flush_handlers
+- name: Set the TLS files' owner and mode
+  ansible.builtin.file:
+    path: "{{ pg_conf_dir }}/{{ item.name }}"
+    owner: "{{ pg_user }}"
+    group: "{{ pg_server_gid }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { name: server.key, mode: "0640" }
+    - { name: server.crt, mode: "0644" }
+  loop_control:
+    label: "{{ item.name }}"
 
-- name: Create the application role
-  community.postgresql.postgresql_user:
-    name: "{{ db_user }}"
-    password: "{{ db_password }}"
-    role_attr_flags: LOGIN
-    login_db: postgres
+- name: Run the container as the database account
   become: true
-  become_user: postgres
-  no_log: true
+  become_user: "{{ pg_user }}"
+  environment:
+    XDG_RUNTIME_DIR: /run/user/{{ pg_uid }}
+  block:
+    - name: Look for the image
+      ansible.builtin.command: podman image exists {{ pg_image }}
+      register: pg_image_present
+      changed_when: false
+      failed_when: pg_image_present.rc not in [0, 1]
 
-- name: Create the application database
-  community.postgresql.postgresql_db:
-    name: "{{ db_name }}"
-    owner: "{{ db_user }}"
-    # postgresql_db calls this maintenance_db; the other modules use login_db.
-    maintenance_db: postgres
-  become: true
-  become_user: postgres
+    - name: Fail if the image is missing and there is no internet
+      ansible.builtin.assert:
+        that: pg_image_present.rc == 0 or apt_online | bool
+        fail_msg: >-
+          {{ pg_image }} is not in {{ pg_user }}'s image store and {{ inventory_hostname }} is offline
+          (apt_online=false). Attach the temporary public IP and run with -e apt_online=true.
+        quiet: true
 
-- name: Check listen_addresses
-  community.postgresql.postgresql_query:
-    login_db: postgres
-    query: SHOW listen_addresses
-  become: true
-  become_user: postgres
-  register: postgresql_listen
-  failed_when: postgresql_listen.query_result[0].listen_addresses != pg_listen_addresses
+    - name: Pull the image
+      ansible.builtin.command: podman pull --quiet {{ pg_image }}
+      when: pg_image_present.rc != 0
+      changed_when: true
+
+    # Random, kept only in Podman's secret store: the image's init needs a
+    # superuser password, but pg_hba lets the superuser in by peer only.
+    - name: Create the superuser password secret
+      ansible.builtin.shell: |
+        set -o pipefail
+        podman secret inspect {{ pg_container }}-superuser >/dev/null 2>&1 && exit 0
+        openssl rand -hex 32 | podman secret create {{ pg_container }}-superuser - >/dev/null
+        echo created
+      args:
+        executable: /bin/bash
+      register: pg_secret
+      changed_when: "'created' in pg_secret.stdout"
+
+    - name: Install the data volume unit
+      ansible.builtin.template:
+        src: pgdata.volume.j2
+        dest: "{{ pg_quadlet_dir }}/pgdata.volume"
+        mode: "0600"
+      register: pg_volume_unit
+
+    - name: Install the container unit
+      ansible.builtin.template:
+        src: postgres.container.j2
+        dest: "{{ pg_quadlet_dir }}/{{ pg_container }}.container"
+        mode: "0600"
+      register: pg_unit
+
+    # daemon-reload reruns the Quadlet generator, which rewrites the unit.
+    - name: Start PostgreSQL (restart if the unit changed)
+      ansible.builtin.systemd_service:
+        name: "{{ pg_container }}.service"
+        scope: user
+        daemon_reload: "{{ pg_unit is changed or pg_volume_unit is changed }}"
+        state: "{{ 'restarted' if pg_unit is changed else 'started' }}"
+
+    # Over TCP: during the first init the image runs a temporary server on
+    # the socket only, then restarts it.
+    - name: Wait until it accepts connections
+      ansible.builtin.command: podman exec {{ pg_container }} pg_isready -q -h 127.0.0.1 -p 5432
+      register: pg_ready
+      until: pg_ready.rc == 0
+      retries: 60
+      delay: 2
+      changed_when: false
+
+    - name: Reload the configuration (pg_hba or TLS changed, no restart)
+      ansible.builtin.command: podman exec -u postgres {{ pg_container }} psql -Atc 'SELECT pg_reload_conf()'
+      when: (pg_hba is changed or pg_tls is changed) and pg_unit is not changed
+      changed_when: true
+
+    - name: Create the application role and database
+      ansible.builtin.command: podman exec -i -u postgres {{ pg_container }} psql -v ON_ERROR_STOP=1 -At
+      args:
+        stdin: |
+          SELECT format('CREATE ROLE %I LOGIN', '{{ db_user }}')
+            WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{{ db_user }}')\gexec
+          SELECT format('CREATE DATABASE %I OWNER %I', '{{ db_name }}', '{{ db_user }}')
+            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{{ db_name }}')\gexec
+      register: pg_create
+      changed_when: "'CREATE' in pg_create.stdout"
+
+    # A login with the vault's password over the container's socket: the
+    # password is set only when that fails.
+    - name: Check the application role's password
+      ansible.builtin.command: >-
+        podman exec -e PGPASSWORD -u postgres {{ pg_container }}
+        psql -h /var/run/postgresql -U {{ db_user }} -d {{ db_name }} -Atc 'SELECT 1'
+      environment:
+        PGPASSWORD: "{{ db_password }}"
+      register: pg_login
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Set the application role's password
+      ansible.builtin.command: podman exec -i -u postgres {{ pg_container }} psql -v ON_ERROR_STOP=1 -Atq
+      args:
+        stdin: >-
+          ALTER ROLE "{{ db_user }}" PASSWORD '{{ db_password | replace("'", "''") }}';
+      when: pg_login.rc != 0
+      changed_when: true
+      no_log: true
+
+    - name: Check listen_addresses
+      ansible.builtin.command: podman exec -u postgres {{ pg_container }} psql -Atc 'SHOW listen_addresses'
+      register: pg_listen
+      changed_when: false
+      failed_when: pg_listen.stdout != pg_listen_addresses

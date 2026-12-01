@@ -13,7 +13,12 @@ Pull=never
 # The VM's own network stack: the API binds 127.0.0.1:{{ app_port }} (env file)
 # for nginx, and its connections to the database come from this VM's own
 # address, which pg_hba and the database's firewall rule allow.
-Network=host
+Network={{ container_network }}
+{% if container_network == 'pasta' %}
+# Lab comparison only: own namespace, port published through pasta. Loopback
+# connections (nginx) are spliced to the container's loopback.
+PublishPort={{ app_listen_host }}:{{ app_port }}:{{ app_port }}
+{% endif %}
 EnvironmentFile={{ app_env_file }}
 # The API writes nothing; the image is distroless and runs as uid 65532,
 # which rootless Podman maps to a subordinate uid on the host.

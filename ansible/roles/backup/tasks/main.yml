@@ -1,11 +1,11 @@
 ---
-# Replaces deploy/setup-fs.sh db.
-- name: Create the backup directory (postgres only)
+# Replaces deploy/setup-fs.sh db. The dump runs inside the container (podman exec).
+- name: Create the backup directory (database account only)
   ansible.builtin.file:
     path: "{{ backup_dir }}"
     state: directory
-    owner: postgres
-    group: postgres
+    owner: "{{ pg_user }}"
+    group: "{{ pg_user }}"
     mode: "0700"
 
 - name: Install the backup script
@@ -16,11 +16,11 @@
     group: root
     mode: "0755"
 
-- name: Run the backup nightly as postgres
+- name: Run the backup nightly as the database account
   ansible.builtin.cron:
     name: "{{ app_name }} nightly pg_dump"
     cron_file: "{{ app_name }}-backup"
-    user: postgres
+    user: "{{ pg_user }}"
     minute: "0"
     hour: "{{ backup_hour }}"
     job: /usr/local/bin/{{ app_name }}-backup.sh

@@ -61,6 +61,35 @@
     mode: "0750"
   when: "'app' in group_names"
 
+# PostgreSQL's container runs under this account (rootless Podman, podman
+# role); its home holds the image store and the data volume. Ubuntu's
+# postgresql package is never installed (native_guard refuses a host with it).
+- name: Create the database service group
+  ansible.builtin.group:
+    name: "{{ pg_user }}"
+    system: true
+  when: "'db' in group_names"
+
+- name: Create the database service account (no login shell)
+  ansible.builtin.user:
+    name: "{{ pg_user }}"
+    group: "{{ pg_user }}"
+    system: true
+    home: "{{ pg_home }}"
+    create_home: true
+    shell: /usr/sbin/nologin
+    comment: PostgreSQL (rootless Podman)
+  when: "'db' in group_names"
+
+- name: Keep the database account's home private
+  ansible.builtin.file:
+    path: "{{ pg_home }}"
+    state: directory
+    owner: "{{ pg_user }}"
+    group: "{{ pg_user }}"
+    mode: "0750"
+  when: "'db' in group_names"
+
 - name: Check that the deploy bot does not exist on the database server
   ansible.builtin.command: id {{ deploy_user }}
   register: users_deploy_on_db
