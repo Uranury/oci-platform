@@ -88,3 +88,77 @@ What was tested for step 5a (the API as a rootless Podman Quadlet unit, `STEP5.m
   - `group_vars`: `app_image`, `app_home`, `app_quadlet_file`, `podman_users`; `app_dir` removed.
 - **Lab inventory:** `local-app` (10.0.2.15) and `local-db` (10.0.2.5), `local-db.yml` added, `group_vars/db.yml` symlink, the 26.04 workarounds removed.
 - **Not updated yet:** `ansible/README.md`, `CLAUDE.md`, `PLAN.md`, `DONE.md`.
+
+---
+
+# Step 5b test log: PostgreSQL in rootless Podman
+
+What was tested for step 5b (PostgreSQL as a rootless Podman Quadlet unit on main-db). Tested 2026-12-02 on branch `feat/podman-postgres-5b` (PR #52), after Ubuntu's archive was reachable again. Same lab as 5a (see above), except that local-db now runs PostgreSQL in Podman (`docker.io/library/postgres:16.16-bookworm`). Neither VM was reset to `fresh`: local-db already had the 5b database from the earlier partial run, and local-app had stopped at `base : Upgrade installed packages` before the admin account was created.
+
+## Results
+
+### Passed
+
+| # | Test | How | Result |
+|---|---|---|---|
+| 1 | Full `site.yml` | One run as `node1` (bootstrap, `-e @~/.lab-become.yml`) | Pass: 0 failed on all hosts, 3 min 20 s. local-app was built from its partial state (changed=52); local-db changed=1 (apt cache). All `verify` tasks passed. |
+| 2 | Smoke tests (verify) for the database | Part of run 1 and every later run | Pass. Details below the table. |
+| 3 | App → database over TLS | verify's psql check from local-app with `sslmode=require` | Pass: `TLSv1.3`. The API migrated, seeded and passed the controller's API and frontend checks. |
+| 4 | Idempotence | `scripts/check-idempotence.sh -i inventory-local/hosts.yml` as `alibi` | Pass: changed=0 on local-app, local-db and localhost. Repeated at the end of the round, still changed=0. |
+| 5 | Reboot | Both VMs together (`ansible all -b -m reboot`), then `--tags verify` | Pass: `postgres.service` (user unit) active 9 s after boot, 5432 bound on `127.0.0.1` and `10.0.2.5` (the private address was there in time), API healthz 200. `--tags verify`: 0 failed. |
+| 6 | Offline, image missing | Stopped the unit, `podman rmi` the image as `postgres` (the `systemd-pgdata` volume stays), then `site.yml --limit local-db -e apt_online=false` | Pass: fails at `postgresql : Fail if the image is missing and there is no internet` with "docker.io/library/postgres:16.16-bookworm is not in postgres's image store and local-db is offline (apt_online=false). Attach the temporary public IP and run with -e apt_online=true.", changed=0. |
+| 7 | Recovery after test 6 | `site.yml -e apt_online=true` | Pass: pulled the image, started the unit on the existing volume (changed=2 on local-db), all `verify` tasks passed with the earlier data intact. |
+| 8 | Guard against native PostgreSQL | Created `/etc/postgresql` on local-db as a marker, then `site.yml --limit local-db`; marker removed afterwards | Pass: fails at `native_guard`'s second task, before any other role, with "local-db still has the native setup (/etc/postgresql) …", changed=0. |
+| 9 | Syntax | `ansible-playbook site.yml restore.yml --syntax-check` | Pass |
+| 10 | ansible-lint | ansible-lint 6.17.2 on the controller; CI runs the latest from pip | 6.17.2: pass. CI's newer lint had failed on `var-naming[no-role-prefix]` (registers and facts in `postgresql`) and `partial-become` (`restore.yml`); fixed, see below. |
+
+**Test 2 (verify) checks on local-db:** no native PostgreSQL installed; linger set; unit active and wanted by `default.target`; running image `docker.io/library/postgres:16.16-bookworm`, read-only root filesystem, network `host`; the server runs as host uid 1000998, a subuid of `postgres`; `listen_addresses` is `localhost, 10.0.2.5`, ssl on; 5432 bound on loopback and the private address only; `pg_hba` has one network rule, `hostssl` for the app role from local-app; the auditor reads `pg_hba.conf` and PostgreSQL's journal but not `server.key` or the data; file modes and owners as expected; a backup restored into a scratch database has the application tables.
+
+### Not tested yet
+
+| Test | Why |
+|---|---|
+| Guard with Ubuntu's real `postgresql` package | Test 8 used a marker path. Installing the package on local-db would also change the existing `postgres` account that runs the container; do it from the `fresh` snapshot. |
+| `restore.yml` | Downloads from the OCI bucket; off-site backup is disabled in the lab. |
+| From `fresh` in one run | Both VMs started from earlier partial runs, not the `fresh` snapshot. |
+| aarch64 | The lab is x86_64. |
+
+### Found and fixed during testing
+
+1. **ansible-lint in CI (newer than 6.17):**
+   - `var-naming[no-role-prefix]`: the `postgresql` role's registers and facts are renamed from `pg_*` to `postgresql_*`. The `pg_*` inventory variables stay as they are.
+   - `partial-become`: `restore.yml`'s block and tasks with `become_user` now set `become: true` next to it. The play already had `become: true`, so behaviour doesn't change.
+
+2. **`perf/run.sh` couldn't read the containers' network mode.** It runs `podman inspect` as `tsis1linux`/`postgres` from the admin's SSH session, whose working directory is `/home/alibi` (0750); podman exits with "cannot chdir to /home/alibi: Permission denied", so the check saw an empty mode and the run stopped after its first switch. Fix: `cd /` first.
+3. **`perf/compare.py` read the wrong pgbench latency.** The per-transaction log's `time_us` was 0 for about 60% of `pg-query` transactions, and with `-C` it leaves out the reconnect (`pg-connect` showed ~1.5 ms against pgbench's own 17.7 ms average). Fix: one client in a closed loop, so latency is now the gap between consecutive completion timestamps. This agrees with pgbench's averages (1.50 ms and 17.7 ms).
+
+## Host vs pasta (`perf/run.sh`)
+
+Run `20261201T201316Z`, 2026-12-02: 3 ABBA rounds per mode, k6 at 50 req/s for 60 s, pgbench 30 s, release `v1.32.2`, Podman 4.9.3, passt `0.0~git20240220.1e6f92b-1`, 1 vCPU per VM. The run left the lab on `Network=host`.
+
+Latency in ms: median of the rounds' values [min–max across rounds].
+
+| Test | Stat | host | pasta | pasta − host |
+|---|---|---|---|---|
+| healthz (nginx → API) | p50 | 1.369 [1.347–1.400] | 1.570 [1.527–1.736] | +0.20 (+15%) |
+| | p95 | 1.929 [1.844–1.955] | 2.269 [2.211–2.495] | +0.34 (+18%) |
+| | p99 | 2.557 [2.331–2.831] | 3.002 [2.852–3.613] | +0.45 (+17%) |
+| exercises (+ API → db) | p50 | 3.870 [3.786–4.072] | 3.998 [3.917–4.324] | +0.13 (+3%) |
+| | p95 | 5.183 [5.051–5.461] | 5.310 [5.224–5.716] | +0.13 (+2%) |
+| | p99 | 5.876 [5.871–6.655] | 6.164 [6.038–6.719] | +0.29 (+5%) |
+| pg-query (open TLS connection) | p50 | 1.395 [1.382–1.507] | 1.353 [1.315–1.388] | −0.04 (−3%) |
+| | p95 | 2.571 [2.530–2.844] | 2.549 [2.545–2.718] | −0.02 (−1%) |
+| | p99 | 3.179 [3.103–3.592] | 3.178 [3.141–3.705] | 0.00 |
+| pg-connect (new TLS connection each time) | p50 | 17.570 [17.186–18.047] | 18.008 [17.853–18.086] | +0.44 (+2.5%) |
+| | p95 | 19.789 [19.136–20.223] | 20.135 [19.570–20.194] | +0.35 (+2%) |
+| | p99 | 21.319 [21.097–22.485] | 21.844 [21.028–21.892] | +0.53 (+2.5%) |
+
+CPU seconds during a run (median of rounds): app VM busy 41.1% (host) vs 40.7% (pasta), `pasta` 3.25 s on the app; db VM busy 22.2% vs 23.4%, `pasta` 15.87 s on the db, while `postgres` itself dropped from 2.48 s to 0.99 s.
+
+**Reading:**
+- **healthz:** the only clear difference. The ranges don't overlap: pasta adds about 0.2 ms at p50 and 0.45 ms at p99 on the nginx → API loopback hop, which in pasta mode goes through pasta's port forwarding.
+- **exercises, pg-connect:** pasta is slightly slower, but the ranges overlap, so this is within noise.
+- **pg-query:** no difference.
+- **CPU:** overall VM load is about the same in both modes. On the db, much of the work shows up under `pasta` instead of `postgres`.
+- **What this test does and doesn't show:** it measures only the cost of pasta, not what pasta gains. The gain is isolation: each container gets its own network namespace. It can't reach services on the VM's loopback, it can't listen on the VM's addresses, and only the published ports reach it. The measured price is a fraction of a millisecond per request, so pasta is a realistic option.
+- **Before pasta could be the production setting:** `verify` checks for `Network=host`, so it needs a pasta variant. The full test round would then have to run in pasta mode, including the metadata guard (with pasta, outgoing connections are owned by the account's own uid) and the source addresses seen by nftables. pgbench already shows pg_hba sees local-app's real address. Until then, 5b keeps `Network=host`, the mode that was tested.

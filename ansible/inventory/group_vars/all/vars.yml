@@ -19,16 +19,24 @@ app_port: 8080
 app_listen_host: 127.0.0.1
 app_env_file: /etc/{{ app_name }}/{{ app_name }}.env
 
+# Network mode of the containers (API and PostgreSQL). host: the VM's own
+# network stack, no port publishing; every layer (NSG, nftables, pg_hba) sees
+# real addresses. This is the setting for production. pasta exists only for
+# the lab's latency comparison (perf/README.md): each container gets its own
+# network namespace and its ports are published through pasta.
+container_network: host
+
 # Network: private IPs of the two VMs (were hard-coded in setup-firewall.sh
 # and setup-fs.sh)
 app_private_ip: 10.0.0.70
 db_private_ip: 10.0.0.113
 
-# Database
+# Database. PostgreSQL runs on main-db as a rootless Podman container
+# (postgresql role); pg_version is also the major version of the client
+# tools on mainapp (off-site pg_dump).
 db_name: appdb
 db_user: appuser
 pg_version: 16
-pg_conf_dir: /etc/postgresql/{{ pg_version }}/main
 
 # Secrets come from the vault (group_vars/all/vault.yml)
 db_password: "{{ vault_db_password }}"

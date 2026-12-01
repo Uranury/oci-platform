@@ -2,7 +2,7 @@
 admin_pubkey_file: keys/admin-main-db.pub
 
 # No outbound route by design. Override with -e apt_online=true while a
-# temporary public IP is attached (first run).
+# temporary public IP is attached (first run); the image is pulled then too.
 apt_online: false
 
 firewall_rules:
@@ -12,3 +12,23 @@ pg_listen_addresses: "localhost, {{ db_private_ip }}"
 backup_dir: /var/backups/tsis1linux
 backup_hour: 0
 backup_keep_days: 7
+
+# PostgreSQL runs as a rootless Podman container (Quadlet user unit) under the
+# postgres account, whose home holds the image store and the data volume.
+pg_user: postgres
+pg_home: /var/lib/{{ app_name }}-db
+# The official image (Debian bookworm: glibc collations like Ubuntu's own
+# package, which matters for a restore). Pin the minor, never latest.
+pg_image: docker.io/library/postgres:{{ pg_version }}.16-bookworm
+pg_container: postgres
+# Mounted read-only into the container: pg_hba.conf and the TLS pair.
+pg_conf_dir: /etc/{{ app_name }}-db
+pg_quadlet_dir: "{{ pg_home }}/.config/containers/systemd"
+# The postgres uid/gid inside the image (Debian's postgres package).
+pg_container_id: 999
+
+# podman role: uid 0 in the container is the postgres account itself, uid N > 0
+# is subid_start + N - 1 on the host. So the server process (999) runs as host
+# uid 1000998, and files it must read are given group 1000998.
+podman_users:
+  - { name: "{{ pg_user }}", subid_start: 1000000 }

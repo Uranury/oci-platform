@@ -117,14 +117,14 @@
       register: verify_container
       changed_when: false
 
-    - name: "Container: runs the pinned tag (not latest), read-only, host network"
+    - name: "Container: runs the pinned tag (not latest), read-only, expected network"
       vars:
         verify_unit_image: "{{ (verify_quadlet.content | b64decode | regex_findall('(?m)^Image=(\\S+)$') | first | default('')) }}"
       ansible.builtin.assert:
         that:
           - verify_unit_image is match('^' ~ (app_image | regex_escape) ~ ':')
           - verify_unit_image is not search(':latest$')
-          - verify_container.stdout == verify_unit_image ~ ' true host'
+          - verify_container.stdout == verify_unit_image ~ ' true ' ~ container_network
         success_msg: "{{ verify_container.stdout }}"
         fail_msg: "unit says {{ verify_unit_image }}, container: {{ verify_container.stdout }}"
 
