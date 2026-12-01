@@ -88,3 +88,44 @@ What was tested for step 5a (the API as a rootless Podman Quadlet unit, `STEP5.m
   - `group_vars`: `app_image`, `app_home`, `app_quadlet_file`, `podman_users`; `app_dir` removed.
 - **Lab inventory:** `local-app` (10.0.2.15) and `local-db` (10.0.2.5), `local-db.yml` added, `group_vars/db.yml` symlink, the 26.04 workarounds removed.
 - **Not updated yet:** `ansible/README.md`, `CLAUDE.md`, `PLAN.md`, `DONE.md`.
+
+---
+
+# Step 5b test log: PostgreSQL in rootless Podman
+
+What was tested for step 5b (PostgreSQL as a rootless Podman Quadlet unit on main-db). Tested 2026-12-02 on branch `feat/podman-postgres-5b` (PR #52), after Ubuntu's archive was reachable again. Same lab as 5a (see above), except that local-db now runs PostgreSQL in Podman (`docker.io/library/postgres:16.16-bookworm`). Neither VM was reset to `fresh`: local-db already had the 5b database from the earlier partial run, and local-app had stopped at `base : Upgrade installed packages` before the admin account was created.
+
+## Results
+
+### Passed
+
+| # | Test | How | Result |
+|---|---|---|---|
+| 1 | Full `site.yml` | One run as `node1` (bootstrap, `-e @~/.lab-become.yml`) | Pass: 0 failed on all hosts, 3 min 20 s. local-app was built from its partial state (changed=52); local-db changed=1 (apt cache). All `verify` tasks passed. |
+| 2 | Smoke tests (verify) for the database | Part of run 1 and every later run | Pass. Details below the table. |
+| 3 | App → database over TLS | verify's psql check from local-app with `sslmode=require` | Pass: `TLSv1.3`. The API migrated, seeded and passed the controller's API and frontend checks. |
+| 4 | Idempotence | `scripts/check-idempotence.sh -i inventory-local/hosts.yml` as `alibi` | Pass: changed=0 on local-app, local-db and localhost. Repeated at the end of the round, still changed=0. |
+| 5 | Reboot | Both VMs together (`ansible all -b -m reboot`), then `--tags verify` | Pass: `postgres.service` (user unit) active 9 s after boot, 5432 bound on `127.0.0.1` and `10.0.2.5` (the private address was there in time), API healthz 200. `--tags verify`: 0 failed. |
+| 6 | Offline, image missing | Stopped the unit, `podman rmi` the image as `postgres` (the `systemd-pgdata` volume stays), then `site.yml --limit local-db -e apt_online=false` | Pass: fails at `postgresql : Fail if the image is missing and there is no internet` with "docker.io/library/postgres:16.16-bookworm is not in postgres's image store and local-db is offline (apt_online=false). Attach the temporary public IP and run with -e apt_online=true.", changed=0. |
+| 7 | Recovery after test 6 | `site.yml -e apt_online=true` | Pass: pulled the image, started the unit on the existing volume (changed=2 on local-db), all `verify` tasks passed with the earlier data intact. |
+| 8 | Guard against native PostgreSQL | Created `/etc/postgresql` on local-db as a marker, then `site.yml --limit local-db`; marker removed afterwards | Pass: fails at `native_guard`'s second task, before any other role, with "local-db still has the native setup (/etc/postgresql) …", changed=0. |
+| 9 | Syntax | `ansible-playbook site.yml restore.yml --syntax-check` | Pass |
+| 10 | ansible-lint | ansible-lint 6.17.2 on the controller; CI runs the latest from pip | 6.17.2: pass. CI's newer lint had failed on `var-naming[no-role-prefix]` (registers and facts in `postgresql`) and `partial-become` (`restore.yml`); fixed, see below. |
+
+**Test 2 (verify) checks on local-db:** no native PostgreSQL installed; linger set; unit active and wanted by `default.target`; running image `docker.io/library/postgres:16.16-bookworm`, read-only root filesystem, network `host`; the server runs as host uid 1000998, a subuid of `postgres`; `listen_addresses` is `localhost, 10.0.2.5`, ssl on; 5432 bound on loopback and the private address only; `pg_hba` has one network rule, `hostssl` for the app role from local-app; the auditor reads `pg_hba.conf` and PostgreSQL's journal but not `server.key` or the data; file modes and owners as expected; a backup restored into a scratch database has the application tables.
+
+### Not tested yet
+
+| Test | Why |
+|---|---|
+| Guard with Ubuntu's real `postgresql` package | Test 8 used a marker path. Installing the package on local-db would also change the existing `postgres` account that runs the container; do it from the `fresh` snapshot. |
+| `restore.yml` | Downloads from the OCI bucket; off-site backup is disabled in the lab. |
+| Performance test (`perf/run.sh`, host vs pasta) | Not part of this round. |
+| From `fresh` in one run | Both VMs started from earlier partial runs, not the `fresh` snapshot. |
+| aarch64 | The lab is x86_64. |
+
+### Found and fixed during testing
+
+1. **ansible-lint in CI (newer than 6.17):**
+   - `var-naming[no-role-prefix]`: the `postgresql` role's registers and facts are renamed from `pg_*` to `postgresql_*`. The `pg_*` inventory variables stay as they are.
+   - `partial-become`: `restore.yml`'s block and tasks with `become_user` now set `become: true` next to it. The play already had `become: true`, so behaviour doesn't change.
