@@ -167,22 +167,67 @@ CPU seconds during a run (median of rounds): app VM busy 41.1% (host) vs 40.7% (
 
 `pg_dump` (`pg_image`) and the OCI CLI (`oci_cli_image`, pinned by digest) run as two rootless containers of `tsis1linux-backup`, one after the other, from a user timer of that account. The lab has no instance principal, so the upload and `verify`'s bucket checks can only pass on OCI (step 6, Micro pair).
 
-## Plan (not run yet)
+Tested 2026-12-04/05 on `master` (`8141a74`, #53), with the two fixes below applied on top (not committed yet). Same lab as 5a/5b. Both VMs started from `fresh`; first run as `node1` (bootstrap), later runs as `alibi`, all with `-e offsite_backup_enabled=true` (the lab's host_vars set it to `false`). Images: `docker.io/library/postgres:16.16-bookworm` and `ghcr.io/oracle/oci-cli@sha256:1c8d20a2…` (tag `20261202`, oci-cli 3.97.1).
+
+**In the lab, `verify` always stops on local-app at "Metadata guard: the backup user gets through"**: curl as `tsis1linux-backup` times out (rc 28) because no metadata service answers. A timeout means the guard let it through (a refusal is rc 7), but the task fails, so local-app's later `verify` tasks (the off-site backup checks) don't run. Those were checked by hand (see test 1). `scripts/check-idempotence.sh` exits on any failure, so idempotence was read from the play recap instead.
+
+## Results
+
+### Passed
+
+| # | Test | How | Result |
+|---|---|---|---|
+| 1 | Full run from `fresh` | `site.yml -i inventory-local/hosts.yml -e bootstrap_user=node1 -e @~/.lab-become.yml -e offsite_backup_enabled=true` | Pass, 5 min 21 s: local-db and localhost 0 failed (all API and frontend checks), local-app failed=1 at the metadata guard task above, earlier than the plan expected (the bucket read). Checked by hand: `tsis1linux-backup` (uid 996) has home `/var/lib/tsis1linux-backup` (0750), shell `nologin`, linger, subuid/subgid `1100000:65536`; both images pulled; timer enabled and active, next run 01:00 UTC; `/etc/tsis1linux-backup/db.env` 0640 `root:tsis1linux-backup`, readable by the backup account only (not `tsis1linux`, `auditor` or `deploy`), not writable by it; `tsis1linux` can't list the backup home. |
+| 2 | Idempotence | `site.yml` as `alibi` with the same `-e` | Pass: changed=0 on local-app, local-db and localhost (local-app failed=1, the same metadata task). Repeated after the fixes: changed=0 on all three, the same single failure. |
+| 3 | The run up to the upload | `sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-offsite-backup.service`, then `journalctl _SYSTEMD_USER_UNIT=tsis1linux-offsite-backup.service` | Pass after fixes 1 and 2 (failed before, see below). The dump and `pg_restore --list` pass; the upload fails with "Instance principals authentication can only be used on OCI compute instances" (metadata timeout), logged under the unit as `tsis1linux-offsite-backup.sh`. The unit is in `auto-restart` (10 min). No `dump.*` folder left, no line twice, no container output under a `libpod-*.scope`, no `imds-denied`. The run takes about 6 min, almost all of it the CLI's metadata retries. |
+| 4 | keep-id passes the guard | As `tsis1linux-backup`: `podman run --rm --network=host --userns=keep-id --user 996:988 --entrypoint python3 <oci_cli_image> -c "…create_connection(('169.254.169.254', 80), 5)"` | Pass after fix 1: uid 996 in the container, `socket.timeout`, no `imds-denied`. Without `--user` (the plan's original command) it failed, see below. |
+| 5 | Without keep-id the guard refuses | The same command without `--userns=keep-id` and `--user` | Pass: uid 1000 in the container, `ConnectionRefusedError` (the plan said "reset"; Python reports the TCP reset as refused), `imds-denied: … UID=1100999` in `journalctl -k`. |
+| 6 | Read-only, keep-id, passthrough on Podman 4.9 | Part of test 3 | Pass after fix 2: no error about `/etc/passwd` or the log driver, container output under the unit. |
+| 7 | The auditor reads the journal | verify's "Logs:" commands by hand (`--tags verify` stops at the metadata task first): `journalctl -n 5 _SYSTEMD_USER_UNIT=…` as root and as `auditor` | Pass: identical output. Before fix 2 those lines were only podman events; the backup's own messages weren't under the unit. |
+| 8 | Reboot | `ansible local-app -b -m reboot` | Pass: timer active without a login session for the account, next run 01:00 UTC; API healthz 200. |
+| 9 | Pin change | `--tags offsite_backup -e oci_cli_image=ghcr.io/oracle/oci-cli@sha256:8e1b4831…` (tag `20261125`), then without the `-e` | Pass: each way changed=3 (script, pull, removal); only the pinned digest is left in the store. A third run: changed=0. |
+| 11 | Lint | `--syntax-check`; ansible-lint 6.17.2 | Pass: 0 failures, 0 warnings on 34 files, `production` profile, before and after the fixes. |
+
+### Not tested yet
+
+| Test | Why |
+|---|---|
+| 10: the CLI image against the real bucket (`put --no-overwrite`, `head --query`) | No OCI session (`~/.oci`) on the controller. |
+| A real upload, `verify` with 0 failed (including the fixed bucket check), `restore.yml` from a container-made dump | Needs OCI's instance principal (step 6). |
+| A failed run's 3 retries end to end | The first retry was seen (`auto-restart`), not all three. |
+| aarch64 | The lab is x86_64. |
+
+### Found and fixed during testing
+
+1. **The OCI CLI container didn't run as the backup account.** The image sets `USER oracle` (uid 1000), and that wins over `--userns=keep-id`: the CLI ran as host uid 1100999, a subuid. It couldn't read the dump (0600 in a 0700 directory, owned by 996): `Error: Invalid value for '--file': '/dump/db.dump': Permission denied`, exit 2. And `imds_guard` refused it (`imds-denied … UID=1100999`), so on OCI the instance principal would have failed too. verify missed it: its guard check runs curl on the host as the account, not in the container. Fix: `ctr()` in `offsite-backup.sh.j2` adds `--user "$(id -u):$(id -g)"`; verify's bucket listing gets the same option (it had the same bug). Comments in `group_vars/app.yml` and `ansible/README.md` updated.
+2. **The containers' output wasn't in the unit's journal.** With passthrough, journald files a container's lines under its own `libpod-<id>.scope` (the writer's cgroup), not under `tsis1linux-offsite-backup.service`. The CLI's error from item 1 wasn't in the journal at all, so the unit failed with exit 2 and no reason. Fix: `--cgroups=split`, which keeps the containers in the unit's cgroup; it also removes conmon's `memory.events` warning. (`--log-driver=none` worked too, but drops passthrough.)
+
+### Seen, not changed
+
+- **The first run is slow on 1 vCPU:** creating the first container from each image took 33 s (postgres) and 201 s (OCI CLI), apparently keep-id preparing the image layers for the account; the run used 53 s of CPU. Later runs start their containers in about a second. Harmless for a nightly job.
+
+## Plan, corrected
 
 Run on the controller with `-e offsite_backup_enabled=true`, from the `fresh` snapshot.
 
 | # | Test | How | Expect |
 |---|---|---|---|
-| 1 | Full run | `site.yml -i inventory-local/hosts.yml -e offsite_backup_enabled=true` | Everything passes up to `verify`'s "read the newest dump in the bucket", which fails (no metadata service in the lab). `tsis1linux-backup` has home `/var/lib/tsis1linux-backup`, linger, subuid `1100000:65536`; both images pulled; timer enabled and active (`systemctl --user --machine=tsis1linux-backup@ list-timers`). |
-| 2 | Idempotence | `scripts/check-idempotence.sh` with the same `-e` | changed=0. |
-| 3 | The run up to the upload | `sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-offsite-backup.service`, then `journalctl _SYSTEMD_USER_UNIT=tsis1linux-offsite-backup.service` | The dump from local-db and `pg_restore --list` pass. The upload fails with a metadata or auth error, and the unit retries 10 minutes later. No `dump.*` folder left in the home. Each line in the journal once (passthrough). |
-| 4 | keep-id passes the guard | As `tsis1linux-backup`: `podman run --rm --network=host --userns=keep-id --entrypoint python3 <oci_cli_image> -c "import socket; socket.create_connection(('169.254.169.254', 80), 5)"` | A timeout, not a reset: the guard accepted the account's own uid. No `imds-denied` line in `journalctl -k`. |
-| 5 | Without keep-id the guard refuses | The same command without `--userns=keep-id` | `ConnectionResetError`, and `imds-denied: ... UID=11xxxxx` (a subuid) in `journalctl -k`. |
-| 6 | Read-only, keep-id, passthrough on Podman 4.9 | Part of test 3 | No error about `/etc/passwd` (keep-id on a read-only root) or the log driver. |
-| 7 | The auditor reads the journal | `--tags verify`, the "Logs:" task | Pass, with and without earlier runs. |
+| 1 | Full run | `site.yml -i inventory-local/hosts.yml -e offsite_backup_enabled=true` | In the lab, `verify` fails on local-app at "Metadata guard: the backup user gets through" (curl times out: no metadata service); everything before passes. Then check by hand: home, linger, subuid `1100000:65536`, both images pulled, timer enabled and active. |
+| 2 | Idempotence | `site.yml` with the same `-e`; read the recap (`check-idempotence.sh` exits on the lab's failure) | changed=0. |
+| 3 | The run up to the upload | `sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-offsite-backup.service`, then `journalctl _SYSTEMD_USER_UNIT=tsis1linux-offsite-backup.service` | The dump and `pg_restore --list` pass. The upload fails with an instance-principal error, shown under the unit, and the unit retries 10 minutes later. No `dump.*` folder left. Each line once. |
+| 4 | keep-id passes the guard | As `tsis1linux-backup`: `podman run --rm --network=host --userns=keep-id --user "$(id -u):$(id -g)" --entrypoint python3 <oci_cli_image> -c "import socket; socket.create_connection(('169.254.169.254', 80), 5)"` | A timeout, not a refusal. No `imds-denied` line in `journalctl -k`. |
+| 5 | Without keep-id the guard refuses | The same command without `--userns=keep-id` and `--user` | `ConnectionRefusedError`, and `imds-denied: ... UID=11xxxxx` (a subuid) in `journalctl -k`. |
+| 6 | Read-only, keep-id, passthrough on Podman 4.9 | Part of test 3 | No error about `/etc/passwd` or the log driver; no container lines under a `libpod-*.scope`. |
+| 7 | The auditor reads the journal | verify's "Logs:" task (by hand in the lab) | Same lines as root, including the backup's own messages. |
 | 8 | Reboot | `ansible local-app -b -m reboot` | Timer active again without a login. |
-| 9 | Pin change | Change `oci_cli_image` to another digest, run `--tags offsite_backup` | The new image is pulled and the old one removed. Then set it back. |
+| 9 | Pin change | `--tags offsite_backup -e oci_cli_image=<another digest>`, then without it | The new image is pulled and the old one removed, both ways. |
 | 10 | The CLI image against the real bucket | On the controller: `podman run --rm -v ~/.oci:/oracle/.oci:ro <oci_cli_image> --auth security_token os object list ...` with a valid session | The `put --no-overwrite` and `head --query` forms the script uses work in this CLI version. |
-| 11 | Lint | `ansible-lint site.yml restore.yml`, `--syntax-check` | Pass (already passes with the latest ansible-lint on the laptop). |
+| 11 | Lint | `ansible-lint site.yml restore.yml`, `--syntax-check` | Pass. |
 
 On OCI (step 6): a real upload, `verify` with 0 failed, `restore.yml` from a dump the containers made.
+
+## Files changed
+
+- `ansible/roles/offsite_backup/templates/offsite-backup.sh.j2`: `ctr()` adds `--user "$(id -u):$(id -g)"` and `--cgroups=split`.
+- `ansible/roles/verify/tasks/app.yml`: the bucket listing adds `--user`.
+- `ansible/inventory/group_vars/app.yml`, `ansible/README.md`: why keep-id needs `--user`, and `--cgroups=split`.
