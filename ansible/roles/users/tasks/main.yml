@@ -61,6 +61,36 @@
     mode: "0750"
   when: "'app' in group_names"
 
+# The off-site backup's containers run under this account (rootless Podman,
+# podman role). A fixed account, not DynamicUser: imds_guard lets only listed
+# uids reach the metadata service, so the uid must exist when the rule is
+# written and stay the same.
+- name: Create the off-site backup group
+  ansible.builtin.group:
+    name: "{{ offsite_backup_user }}"
+    system: true
+  when: "'app' in group_names and offsite_backup_enabled | bool"
+
+- name: Create the off-site backup account (no login shell)
+  ansible.builtin.user:
+    name: "{{ offsite_backup_user }}"
+    group: "{{ offsite_backup_user }}"
+    system: true
+    home: "{{ offsite_backup_home }}"
+    create_home: true
+    shell: /usr/sbin/nologin
+    comment: Off-site backup (rootless Podman)
+  when: "'app' in group_names and offsite_backup_enabled | bool"
+
+- name: Keep the off-site backup account's home private
+  ansible.builtin.file:
+    path: "{{ offsite_backup_home }}"
+    state: directory
+    owner: "{{ offsite_backup_user }}"
+    group: "{{ offsite_backup_user }}"
+    mode: "0750"
+  when: "'app' in group_names and offsite_backup_enabled | bool"
+
 # PostgreSQL's container runs under this account (rootless Podman, podman
 # role); its home holds the image store and the data volume. Ubuntu's
 # postgresql package is never installed (native_guard refuses a host with it).

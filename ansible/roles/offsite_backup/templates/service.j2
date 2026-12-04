@@ -1,30 +1,21 @@
 # {{ ansible_managed }}
+# User unit of {{ offsite_backup_user }} (systemctl --user), started by its timer;
+# its user manager runs from boot (linger, podman role).
 [Unit]
 Description={{ app_name }} off-site database backup to OCI Object Storage
-Wants=network-online.target
-After=network-online.target
+# Up to 3 retries, 10 minutes apart: a run caught up at boot (Persistent= in
+# the timer) may start before the network is up, and a user manager can't
+# wait for the system's network-online.target.
+StartLimitIntervalSec=2h
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
-EnvironmentFile={{ offsite_backup_env_file }}
 ExecStart=/usr/local/bin/{{ app_name }}-offsite-backup.sh
-# An account that owns nothing on the machine; it only needs the network
-# (database, metadata service, Object Storage) and its own /tmp. A fixed user,
-# not DynamicUser, because imds_guard lets only listed uids reach the metadata
-# service and a dynamic uid isn't known in advance. The rest of DynamicUser's
-# sandbox is spelled out below.
-User={{ offsite_backup_user }}
-Group={{ offsite_backup_user }}
-PrivateTmp=yes
-RemoveIPC=yes
-RestrictSUIDSGID=yes
-Environment=HOME=/tmp
+Restart=on-failure
+RestartSec=10min
 UMask=0077
-ProtectSystem=strict
-ProtectHome=yes
-PrivateDevices=yes
-NoNewPrivileges=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# No systemd sandboxing here (NoNewPrivileges=, ProtectSystem=, ...): rootless
+# Podman needs the setuid newuidmap/newgidmap and namespaces of its own. The
+# containers carry it instead: read-only root, no capabilities, no new
+# privileges, and they see only the dump's directory.

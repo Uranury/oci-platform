@@ -1,6 +1,6 @@
 ---
-# The bucket, schedule and CLI version are in inventory/group_vars/app.yml,
-# because verify reads them too.
+# The bucket, schedule, images, account and credentials file are in
+# inventory/group_vars/app.yml, because verify reads them too.
 
-# Database credentials for pg_dump only (not the API's whole env file).
-offsite_backup_env_file: /etc/{{ app_name }}/offsite-backup.env
+# The account's systemd user units (its timer and service).
+offsite_backup_unit_dir: "{{ offsite_backup_home }}/.config/systemd/user"

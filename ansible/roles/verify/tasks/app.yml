@@ -230,24 +230,72 @@
 
 - name: Off-site backup checks
   when: offsite_backup_enabled | default(false) | bool
+  vars:
+    verify_backup_unit: "{{ app_name }}-offsite-backup"
   block:
-    - name: "Off-site backup: the timer is enabled and running"
-      ansible.builtin.command: systemctl {{ item }} {{ app_name }}-offsite-backup.timer  # noqa: command-instead-of-module
-      changed_when: false
-      loop: [is-enabled, is-active]
+    - name: "Off-site backup: the account has a nologin shell"
+      ansible.builtin.assert:
+        that: ansible_facts.getent_passwd[offsite_backup_user][5] is search('nologin$')
+        quiet: true
 
-    # Also proves the instance principal works: the VM lists the bucket as itself.
-    - name: "Off-site backup: read the newest dump in the bucket"
+    - name: "Off-site backup: its user manager runs at boot (linger)"
+      ansible.builtin.stat:
+        path: /var/lib/systemd/linger/{{ offsite_backup_user }}
+      register: verify_backup_linger
+      failed_when: not verify_backup_linger.stat.exists
+
+    - name: "Off-site backup: access to the credentials and the account's home"
       ansible.builtin.shell: |
-        set -euo pipefail
-        {{ oci_cli_dir }}/bin/oci --auth instance_principal os object list \
-          --namespace {{ offsite_backup_namespace }} --bucket-name {{ offsite_backup_bucket }} \
-          --prefix {{ offsite_backup_prefix }} --fields name,timeCreated --all \
-          | jq -r '[.data[]? | {name, created: ."time-created"}] | max_by(.created) // empty | "\(.created) \(.name)"'
-      args:
-        executable: /bin/bash
-      register: verify_offsite
+        test -e {{ item.path }} || exit 2
+        runuser -u {{ item.user }} -- test -{{ item.op }} {{ item.path }}
+      register: verify_backup_access
       changed_when: false
+      failed_when: verify_backup_access.rc == 2 or ((verify_backup_access.rc == 0) != item.allowed)
+      loop:
+        - { user: "{{ offsite_backup_user }}", op: r, path: "{{ offsite_backup_env_file }}", allowed: true }
+        - { user: "{{ offsite_backup_user }}", op: w, path: "{{ offsite_backup_env_file }}", allowed: false }
+        - { user: "{{ app_name }}", op: r, path: "{{ offsite_backup_env_file }}", allowed: false }
+        - { user: "{{ auditor_user }}", op: r, path: "{{ offsite_backup_env_file }}", allowed: false }
+        - { user: "{{ deploy_user }}", op: r, path: "{{ offsite_backup_env_file }}", allowed: false }
+        - { user: "{{ app_name }}", op: r, path: "{{ offsite_backup_home }}", allowed: false }
+      loop_control:
+        label: "{{ item.user }} {{ 'can' if item.allowed else 'can NOT' }} {{ 'read' if item.op == 'r' else 'write' }} {{ item.path }}"
+
+    - name: Off-site backup checks as its account
+      become: true
+      become_user: "{{ offsite_backup_user }}"
+      environment:
+        XDG_RUNTIME_DIR: /run/user/{{ ansible_facts.getent_passwd[offsite_backup_user][1] }}
+      block:
+        - name: "Off-site backup: the timer is enabled and running"
+          ansible.builtin.command: systemctl --user {{ item }} {{ verify_backup_unit }}.timer  # noqa: command-instead-of-module
+          changed_when: false
+          loop: [is-enabled, is-active]
+
+        - name: "Off-site backup: both pinned images are pulled"
+          ansible.builtin.command: podman image exists {{ item }}
+          changed_when: false
+          loop:
+            - "{{ pg_image }}"
+            - "{{ oci_cli_image }}"
+
+        # The same container options as the backup script. Listing the bucket
+        # as the VM also proves the instance principal works from a keep-id
+        # container, i.e. that the metadata guard lets it through.
+        - name: "Off-site backup: read the newest dump in the bucket"
+          ansible.builtin.shell: |
+            set -euo pipefail
+            cd /
+            podman run --rm --pull=never --network=host --userns=keep-id \
+              --read-only --cap-drop=all --security-opt=no-new-privileges --env HOME=/tmp \
+              {{ oci_cli_image }} --auth instance_principal os object list \
+              --namespace {{ offsite_backup_namespace }} --bucket-name {{ offsite_backup_bucket }} \
+              --prefix {{ offsite_backup_prefix }} --fields name,timeCreated --all \
+              | jq -r '[.data[]? | {name, created: ."time-created"}] | max_by(.created) // empty | "\(.created) \(.name)"'
+          args:
+            executable: /bin/bash
+          register: verify_offsite
+          changed_when: false
 
     - name: "Off-site backup: the newest dump is recent enough"
       vars:
@@ -263,4 +311,24 @@
         fail_msg: >-
           {{ ('newest is ' ~ verify_offsite.stdout ~ ', ' ~ verify_offsite_age_h ~ ' h old')
              if verify_offsite.stdout else 'no dumps under ' ~ offsite_backup_prefix }};
-          run: sudo systemctl start {{ app_name }}-offsite-backup.service
+          run: sudo systemctl --user --machine={{ offsite_backup_user }}@ start {{ verify_backup_unit }}.service
+
+    # Compared with what root sees, so it holds before the first run too
+    # (both empty). The backup account is a system account: its user units
+    # log to the system journal, which the auditor reads through
+    # systemd-journal.
+    - name: "Logs: read the backup's journal as root and as the auditor"
+      ansible.builtin.command: >-
+        runuser -u {{ item }} -- journalctl -q --no-pager -n 5 -o cat
+        _SYSTEMD_USER_UNIT={{ verify_backup_unit }}.service
+      register: verify_backup_journal
+      changed_when: false
+      loop: [root, "{{ auditor_user }}"]
+
+    - name: "Logs: the auditor sees the backup's journal as root does"
+      ansible.builtin.assert:
+        that: verify_backup_journal.results[1].stdout == verify_backup_journal.results[0].stdout
+        fail_msg: >-
+          {{ auditor_user }} sees {{ verify_backup_journal.results[1].stdout_lines | length }} lines,
+          root {{ verify_backup_journal.results[0].stdout_lines | length }}
+        quiet: true

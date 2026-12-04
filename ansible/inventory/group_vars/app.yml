@@ -41,12 +41,19 @@ offsite_backup_enabled: true
 offsite_backup_hour: 1
 # verify fails when the newest dump in the bucket is older than this.
 offsite_backup_max_age_hours: 26
-# The OCI CLI, pinned, in its own virtual environment (Ubuntu has no package).
-oci_cli_version: 3.97.1
-oci_cli_dir: /opt/oci-cli
-# The backup runs as this fixed system user (not DynamicUser), so the
-# metadata-service guard below can name it.
+# Oracle's OCI CLI image, pinned by digest: its tags are weekly build dates,
+# not CLI versions. This is tag 20261202 (amd64 + arm64), oci-cli 3.97.1.
+# pg_dump comes from pg_image (all/vars.yml).
+oci_cli_image: ghcr.io/oracle/oci-cli@sha256:1c8d20a21aae00b346eb194099de74f3aa3eb8c000f045dd64dead61a26c64e3
+# The backup runs as this fixed system account (users role), so the
+# metadata-service guard below can name it. Its containers run with
+# --userns=keep-id: their processes keep this account's own host uid, which
+# the guard allows, instead of a subordinate uid, which it refuses.
 offsite_backup_user: "{{ app_name }}-backup"
+# Its home holds its image store; dumps are staged there too, never in /tmp.
+offsite_backup_home: /var/lib/{{ app_name }}-backup
+# Database credentials for pg_dump only (not the API's whole env file).
+offsite_backup_env_file: /etc/{{ offsite_backup_user }}/db.env
 
 # imds_guard role: who may reach the metadata service on tcp/80, i.e. fetch
 # this VM's instance-principal credentials. Users missing on the VM are left
@@ -74,8 +81,9 @@ app_quadlet_file: "{{ app_home }}/.config/containers/systemd/{{ app_name }}.cont
 # subordinate uid/gid range (65536 ids): uid 0 in the container is the
 # account itself, uid N > 0 is subid_start + N - 1 on the host. Kept far above
 # useradd's own allocations (100000 + 65536 per login user).
-podman_users:
-  - { name: "{{ app_name }}", subid_start: 1000000 }
+podman_users: >-
+  {{ [{'name': app_name, 'subid_start': 1000000}]
+     + ([{'name': offsite_backup_user, 'subid_start': 1100000}] if offsite_backup_enabled | bool else []) }}
 
 # deploy_release role: image tags kept pulled for a quick rollback
 deploy_release_keep: 5

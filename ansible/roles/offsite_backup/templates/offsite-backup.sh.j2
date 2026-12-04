@@ -1,29 +1,47 @@
 #!/usr/bin/env bash
 # {{ ansible_managed }}
-# Off-site copy of {{ db_name }}: pg_dump over the app's own connection, checked,
-# then uploaded to Object Storage as this VM (instance principal).
-# Run by {{ app_name }}-offsite-backup.service; by hand:
-#   sudo systemctl start {{ app_name }}-offsite-backup.service
+# Off-site copy of {{ db_name }}, in two rootless containers, one after the other:
+#   1. pg_dump ({{ pg_image }}) over the app's own database connection, then
+#      pg_restore --list: a truncated or garbled archive stops here, before
+#      anything is uploaded;
+#   2. the OCI CLI uploads it as this VM (instance principal) and compares sizes.
+# Run as {{ offsite_backup_user }} by its user unit {{ app_name }}-offsite-backup.service; by hand:
+#   sudo systemctl --user --machine={{ offsite_backup_user }}@ start {{ app_name }}-offsite-backup.service
 set -euo pipefail
 
-: "${PGPASSWORD:?no database credentials (EnvironmentFile {{ offsite_backup_env_file }})}"
+env_file={{ offsite_backup_env_file }}
+[ -r "$env_file" ] || { echo "cannot read the database credentials ($env_file)" >&2; exit 1; }
 
-bin=/usr/lib/postgresql/{{ pg_version }}/bin
-oci() { {{ oci_cli_dir }}/bin/oci --auth instance_principal "$@"; }
 name="{{ offsite_backup_prefix }}{{ db_name }}-$(date -u +%Y%m%dT%H%M%SZ).dump"
 
-tmp=$(mktemp -d)
+# In the account's private home (on disk), not in RAM ($XDG_RUNTIME_DIR).
+tmp=$(mktemp -d -p "$HOME" dump.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-dump="$tmp/db.dump"
 
-"$bin/pg_dump" --format=custom --file="$dump"
-# A truncated or garbled archive fails here, before it replaces anything.
-"$bin/pg_restore" --list "$dump" >/dev/null
-size=$(stat -c %s "$dump")
+# --userns=keep-id: the containers' processes run as this account's own host
+#   uid, not a subordinate one, so the dump file belongs to it and the
+#   metadata-service guard (imds_guard) lets the OCI CLI through.
+# --network=host: the database's private address and the metadata service.
+# --log-driver=passthrough: their output goes straight to this unit's journal.
+# --read-only keeps /tmp writable (a tmpfs), hence HOME=/tmp.
+ctr() {
+  podman run --rm --pull=never --network=host --userns=keep-id \
+    --read-only --cap-drop=all --security-opt=no-new-privileges \
+    --log-driver=passthrough --env HOME=/tmp "$@"
+}
+oci() {
+  ctr --volume "$tmp:/dump:ro" {{ oci_cli_image }} --auth instance_principal "$@"
+}
+
+ctr --env-file "$env_file" --volume "$tmp:/dump" {{ pg_image }} \
+  pg_dump --format=custom --file=/dump/db.dump
+# A truncated or garbled archive fails here, before it is uploaded.
+ctr --volume "$tmp:/dump:ro" {{ pg_image }} pg_restore --list /dump/db.dump >/dev/null
+size=$(stat -c %s "$tmp/db.dump")
 
 # The bucket policy allows no overwrite or delete; --no-overwrite says so up front.
 oci os object put --namespace {{ offsite_backup_namespace }} --bucket-name {{ offsite_backup_bucket }} \
-  --name "$name" --file "$dump" --no-overwrite --no-multipart >/dev/null
+  --name "$name" --file /dump/db.dump --no-overwrite --no-multipart >/dev/null
 
 # head is metadata only (OBJECT_INSPECT); this VM may not read contents.
 stored=$(oci os object head --namespace {{ offsite_backup_namespace }} --bucket-name {{ offsite_backup_bucket }} \
