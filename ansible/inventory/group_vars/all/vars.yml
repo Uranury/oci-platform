@@ -32,11 +32,14 @@ app_private_ip: 10.0.0.70
 db_private_ip: 10.0.0.113
 
 # Database. PostgreSQL runs on main-db as a rootless Podman container
-# (postgresql role); pg_version is also the major version of the client
-# tools on mainapp (off-site pg_dump).
+# (postgresql role). mainapp's off-site backup runs pg_dump from the same
+# image, so the dump tool always matches the server.
 db_name: appdb
 db_user: appuser
 pg_version: 16
+# The official image (Debian bookworm: glibc collations like Ubuntu's own
+# package, which matters for a restore). Pin the minor, never latest.
+pg_image: docker.io/library/postgres:{{ pg_version }}.16-bookworm
 
 # Secrets come from the vault (group_vars/all/vault.yml)
 db_password: "{{ vault_db_password }}"

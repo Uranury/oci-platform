@@ -5,6 +5,11 @@
 # (instance principal: dynamic group overlift-app, see infra/iam.tf). It can
 # already read the whole database through that connection, so this exposes
 # nothing new. main-db keeps its own nightly dump (backup role) as well.
+#
+# Both tools run as rootless containers of offsite_backup_user (users and
+# podman roles), from a timer of that account's user manager: pg_dump from
+# pg_image, the same image main-db runs, and the OCI CLI from oci_cli_image.
+# Nothing PostgreSQL or Python is installed on the host for it.
 - name: Check that the bucket is configured
   ansible.builtin.assert:
     that:
@@ -13,49 +18,35 @@
     fail_msg: set offsite_backup_namespace and offsite_backup_bucket (tofu output backup_bucket)
     quiet: true
 
-# pg_dump must be the server's major version: main-db's pg_restore {{ pg_version }}
-# can't read an archive written by a newer pg_dump. PGDG (packages role)
-# ships every major side by side with the client 17 already installed.
-- name: Install the PostgreSQL client matching the server
-  ansible.builtin.apt:
-    name: postgresql-client-{{ pg_version }}
-    state: present
+- name: Read the local users
+  ansible.builtin.getent:
+    database: passwd
 
-- name: Install python3-venv (for the OCI CLI)
-  ansible.builtin.apt:
-    name: python3-venv
-    state: present
+- name: Check that the backup account exists and runs rootless containers
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_user in ansible_facts.getent_passwd
+      - offsite_backup_user in podman_users | map(attribute='name')
+    fail_msg: "{{ offsite_backup_user }} must exist (users role) and be in podman_users (podman role)"
+    quiet: true
 
-- name: Install the OCI CLI {{ oci_cli_version }}
-  ansible.builtin.pip:
-    name: oci-cli=={{ oci_cli_version }}
-    virtualenv: "{{ oci_cli_dir }}"
-    virtualenv_command: python3 -m venv
-
-# A fixed account instead of DynamicUser: the imds_guard role allows its uid
-# to fetch the instance principal. A DynamicUser exists only while the job
-# runs, so its uid can't be looked up when the rule is written, and it isn't
-# guaranteed to be the same on every run or on a rebuilt VM.
-- name: Create the backup service group
-  ansible.builtin.group:
-    name: "{{ offsite_backup_user }}"
-    system: true
-
-- name: Create the backup service account (no login shell, no home)
-  ansible.builtin.user:
-    name: "{{ offsite_backup_user }}"
+- name: Create the backup's configuration directory
+  ansible.builtin.file:
+    path: "{{ offsite_backup_env_file | dirname }}"
+    state: directory
+    owner: root
     group: "{{ offsite_backup_user }}"
-    system: true
-    create_home: false
-    shell: /usr/sbin/nologin
+    mode: "0750"
 
+# Read by Podman as the backup account (--env-file), not by the container:
+# readable by the account, writable by root only.
 - name: Install the database credentials for the backup
   ansible.builtin.template:
     src: offsite-backup.env.j2
     dest: "{{ offsite_backup_env_file }}"
     owner: root
-    group: root
-    mode: "0600"
+    group: "{{ offsite_backup_user }}"
+    mode: "0640"
   no_log: true
 
 - name: Install the backup script
@@ -66,21 +57,60 @@
     group: root
     mode: "0755"
 
-- name: Install the systemd service and timer
-  ansible.builtin.template:
-    src: "{{ item }}.j2"
-    dest: /etc/systemd/system/{{ app_name }}-offsite-backup.{{ item }}
-    owner: root
-    group: root
-    mode: "0644"
-  loop: [service, timer]
-  notify: Reload systemd for the off-site backup
+- name: Set up the backup as its account
+  become: true
+  become_user: "{{ offsite_backup_user }}"
+  environment:
+    XDG_RUNTIME_DIR: /run/user/{{ ansible_facts.getent_passwd[offsite_backup_user][1] }}
+  block:
+    # Pulled here, never at 01:00: the script runs with --pull=never.
+    - name: Pull the images
+      ansible.builtin.shell: |
+        podman image exists {{ item }} && exit 0
+        podman pull --quiet {{ item }} >/dev/null && echo pulled
+      register: offsite_backup_pull
+      changed_when: "'pulled' in offsite_backup_pull.stdout"
+      loop:
+        - "{{ pg_image }}"
+        - "{{ oci_cli_image }}"
 
-- name: Run pending handlers
-  ansible.builtin.meta: flush_handlers
+    # After a pin changes, the old image would stay forever: the containers
+    # are --rm, so nothing else ever removes it.
+    - name: Remove images that are no longer pinned
+      ansible.builtin.shell: |
+        set -euo pipefail
+        keep=$(podman image inspect --format {{ '{{.Id}}' | quote }} {{ pg_image | quote }} {{ oci_cli_image | quote }})
+        podman images --noheading --no-trunc --format {{ '{{.ID}}' | quote }} | sed 's/^sha256://' | sort -u |
+          while read -r id; do
+            grep -qxF "$id" <<<"$keep" && continue
+            podman rmi "$id" >/dev/null && echo "removed $id"
+          done
+      args:
+        executable: /bin/bash
+      register: offsite_backup_rmi
+      changed_when: offsite_backup_rmi.stdout | length > 0
 
-- name: Start the timer and enable it at boot
-  ansible.builtin.systemd_service:
-    name: "{{ app_name }}-offsite-backup.timer"
-    state: started
-    enabled: true
+    - name: Create the user unit directory
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ offsite_backup_home }}/.config/systemd"
+        - "{{ offsite_backup_unit_dir }}"
+
+    - name: Install the service and timer
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ offsite_backup_unit_dir }}/{{ app_name }}-offsite-backup.{{ item }}"
+        mode: "0600"
+      loop: [service, timer]
+      register: offsite_backup_units
+
+    - name: Start the timer and enable it at boot
+      ansible.builtin.systemd_service:
+        name: "{{ app_name }}-offsite-backup.timer"
+        scope: user
+        daemon_reload: "{{ offsite_backup_units is changed }}"
+        state: started
+        enabled: true

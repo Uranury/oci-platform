@@ -25,7 +25,7 @@
       'root' in ansible_facts.getent_passwd
       and (not offsite_backup_enabled | bool
            or offsite_backup_user in ansible_facts.getent_passwd)
-    fail_msg: run the offsite_backup role first (it creates {{ offsite_backup_user }})
+    fail_msg: run the users role first (it creates {{ offsite_backup_user }})
     quiet: true
 
 - name: Install the metadata-service guard (checked with nft -c first)

@@ -162,3 +162,27 @@ CPU seconds during a run (median of rounds): app VM busy 41.1% (host) vs 40.7% (
 - **CPU:** overall VM load is about the same in both modes. On the db, much of the work shows up under `pasta` instead of `postgres`.
 - **What this test does and doesn't show:** it measures only the cost of pasta, not what pasta gains. The gain is isolation: each container gets its own network namespace. It can't reach services on the VM's loopback, it can't listen on the VM's addresses, and only the published ports reach it. The measured price is a fraction of a millisecond per request, so pasta is a realistic option.
 - **Before pasta could be the production setting:** `verify` checks for `Network=host`, so it needs a pasta variant. The full test round would then have to run in pasta mode, including the metadata guard (with pasta, outgoing connections are owned by the account's own uid) and the source addresses seen by nftables. pgbench already shows pg_hba sees local-app's real address. Until then, 5b keeps `Network=host`, the mode that was tested.
+
+# Step 5c test log: the off-site backup in rootless Podman
+
+`pg_dump` (`pg_image`) and the OCI CLI (`oci_cli_image`, pinned by digest) run as two rootless containers of `tsis1linux-backup`, one after the other, from a user timer of that account. The lab has no instance principal, so the upload and `verify`'s bucket checks can only pass on OCI (step 6, Micro pair).
+
+## Plan (not run yet)
+
+Run on the controller with `-e offsite_backup_enabled=true`, from the `fresh` snapshot.
+
+| # | Test | How | Expect |
+|---|---|---|---|
+| 1 | Full run | `site.yml -i inventory-local/hosts.yml -e offsite_backup_enabled=true` | Everything passes up to `verify`'s "read the newest dump in the bucket", which fails (no metadata service in the lab). `tsis1linux-backup` has home `/var/lib/tsis1linux-backup`, linger, subuid `1100000:65536`; both images pulled; timer enabled and active (`systemctl --user --machine=tsis1linux-backup@ list-timers`). |
+| 2 | Idempotence | `scripts/check-idempotence.sh` with the same `-e` | changed=0. |
+| 3 | The run up to the upload | `sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-offsite-backup.service`, then `journalctl _SYSTEMD_USER_UNIT=tsis1linux-offsite-backup.service` | The dump from local-db and `pg_restore --list` pass. The upload fails with a metadata or auth error, and the unit retries 10 minutes later. No `dump.*` folder left in the home. Each line in the journal once (passthrough). |
+| 4 | keep-id passes the guard | As `tsis1linux-backup`: `podman run --rm --network=host --userns=keep-id --entrypoint python3 <oci_cli_image> -c "import socket; socket.create_connection(('169.254.169.254', 80), 5)"` | A timeout, not a reset: the guard accepted the account's own uid. No `imds-denied` line in `journalctl -k`. |
+| 5 | Without keep-id the guard refuses | The same command without `--userns=keep-id` | `ConnectionResetError`, and `imds-denied: ... UID=11xxxxx` (a subuid) in `journalctl -k`. |
+| 6 | Read-only, keep-id, passthrough on Podman 4.9 | Part of test 3 | No error about `/etc/passwd` (keep-id on a read-only root) or the log driver. |
+| 7 | The auditor reads the journal | `--tags verify`, the "Logs:" task | Pass, with and without earlier runs. |
+| 8 | Reboot | `ansible local-app -b -m reboot` | Timer active again without a login. |
+| 9 | Pin change | Change `oci_cli_image` to another digest, run `--tags offsite_backup` | The new image is pulled and the old one removed. Then set it back. |
+| 10 | The CLI image against the real bucket | On the controller: `podman run --rm -v ~/.oci:/oracle/.oci:ro <oci_cli_image> --auth security_token os object list ...` with a valid session | The `put --no-overwrite` and `head --query` forms the script uses work in this CLI version. |
+| 11 | Lint | `ansible-lint site.yml restore.yml`, `--syntax-check` | Pass (already passes with the latest ansible-lint on the laptop). |
+
+On OCI (step 6): a real upload, `verify` with 0 failed, `restore.yml` from a dump the containers made.

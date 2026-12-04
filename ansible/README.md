@@ -40,9 +40,9 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 | `backup` | db | `setup-fs.sh db` |
 | `nginx` | app | manual install + site from `setup-fs.sh app` (`nginx -t` before reload); HTTPS with a Let's Encrypt certificate (certbot) |
 | `native_guard` | app | new: refuses a host that still runs the native API (runs first; the Podman roles are for fresh VMs) |
-| `podman` | app | new: Podman, subordinate uid/gid ranges, linger and the Quadlet directory for `podman_users` |
+| `podman` | all | new: Podman, subordinate uid/gid ranges, linger and the Quadlet directory for `podman_users` |
 | `app` | app | `setup-fs.sh app`: the environment file (0640 `root:tsis1linux`, read by Podman) |
-| `offsite_backup` | app | new: nightly `pg_dump` to OCI Object Storage (`infra/`), systemd timer |
+| `offsite_backup` | app | new: nightly `pg_dump` to OCI Object Storage (`infra/`): two rootless containers (`pg_image`, `oci_cli_image`) from a user timer of `tsis1linux-backup` |
 | `imds_guard` | app | new: nftables output rule, only listed users may reach the metadata service (`nft -c` first) |
 | `deploy_release` | app | `push-release.sh` + `activate-release.sh`: pull an image tag, point the Quadlet unit at it, health check, roll back on failure, keep the last 5 tags |
 | `acl` | all | `setup-perms.sh` (runs last in each play) |
@@ -131,7 +131,7 @@ ansible-playbook site.yml restore.yml --syntax-check && ansible-lint site.yml re
 
 ansible-playbook restore.yml --ask-vault-pass                  # restore test of the newest off-site dump (needs a valid OCI session)
 ansible-playbook restore.yml --ask-vault-pass -e restore_target=appdb   # real restore (empty appdb only)
-ssh mainapp sudo systemctl start tsis1linux-offsite-backup.service      # off-site backup now
+ssh mainapp sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-offsite-backup.service   # off-site backup now
 ```
 
 ## Design notes
@@ -194,16 +194,26 @@ ssh mainapp sudo systemctl start tsis1linux-offsite-backup.service      # off-si
   last commit before the Podman roles (`83782e3`), e.g. in a worktree.
 - **Off-site backups.** main-db has no public IP, and this tenancy allows no
   service or NAT gateway, so it can't reach Object Storage. mainapp makes the
-  off-site copy instead: `pg_dump` (the server's major version, so main-db's
-  `pg_restore` can read it) over its own database connection, checked with
-  `pg_restore --list`, uploaded as the VM itself (instance principal: the
+  off-site copy instead: `pg_dump` (from `pg_image`, the image main-db runs,
+  so main-db's `pg_restore` can read it) over its own database connection,
+  checked with `pg_restore --list`, uploaded with Oracle's OCI CLI image
+  (`oci_cli_image`, pinned by digest) as the VM itself (instance principal: the
   `overlift-app` dynamic group matches the tag `overlift.role = app`; no key
   on the VM). The bucket policy lets mainapp add and list dumps only: it
   can't read, delete or overwrite them, so a compromised mainapp gets neither
   past dumps nor a way to wipe them. A lifecycle rule deletes them after 14 days.
-  The service runs as the fixed system user `tsis1linux-backup` with its own
-  credentials file (no JWT secret). main-db's local nightly dump stays as the
-  second copy.
+  Both run as rootless containers, one after the other, from a timer of the
+  fixed system account `tsis1linux-backup`'s user manager (linger, its own
+  subordinate range from 1100000), with its own credentials file
+  (`/etc/tsis1linux-backup/db.env`, no JWT secret). Nothing PostgreSQL or
+  Python is installed on the host for it. The containers run with
+  `--userns=keep-id`, so their processes have the account's own host uid,
+  which `imds_guard` allows; without it they would get a subordinate uid and
+  be refused. Read-only root filesystem, no capabilities, `no-new-privileges`;
+  the dump is staged in the account's private home. Output goes to the
+  journal: `sudo journalctl _SYSTEMD_USER_UNIT=tsis1linux-offsite-backup.service`
+  (the auditor can read it too). A failed run is retried up to 3 times, 10
+  minutes apart. main-db's local nightly dump stays as the second copy.
 - **Who gets the instance principal.** Any process that can reach the
   metadata service (`169.254.169.254`, tcp/80) can fetch the VM's
   credentials; the service can't tell local users apart. `imds_guard` adds an
@@ -216,7 +226,7 @@ ssh mainapp sudo systemctl start tsis1linux-offsite-backup.service      # off-si
   address on other ports and are untouched. The rule holds numeric uids
   resolved at run time, so re-run the role if one of those users is
   recreated. `verify` checks the API's user is refused and the backup user
-  gets through.
+  gets through, the latter also from a keep-id container (listing the bucket).
 - **Restores.** `restore.yml` downloads on the laptop with your own OCI session (main-db
   can't reach the bucket, mainapp may not read it) and copies the dump to
   main-db; it picks the newest by upload time, which the uploader can't

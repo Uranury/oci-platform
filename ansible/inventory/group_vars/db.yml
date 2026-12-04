@@ -17,9 +17,7 @@ backup_keep_days: 7
 # postgres account, whose home holds the image store and the data volume.
 pg_user: postgres
 pg_home: /var/lib/{{ app_name }}-db
-# The official image (Debian bookworm: glibc collations like Ubuntu's own
-# package, which matters for a restore). Pin the minor, never latest.
-pg_image: docker.io/library/postgres:{{ pg_version }}.16-bookworm
+# pg_image: all/vars.yml (mainapp's off-site pg_dump uses it too).
 pg_container: postgres
 # Mounted read-only into the container: pg_hba.conf and the TLS pair.
 pg_conf_dir: /etc/{{ app_name }}-db
