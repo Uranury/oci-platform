@@ -207,11 +207,13 @@ ssh mainapp sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-
   subordinate range from 1100000), with its own credentials file
   (`/etc/tsis1linux-backup/db.env`, no JWT secret). Nothing PostgreSQL or
   Python is installed on the host for it. The containers run with
-  `--userns=keep-id`, so their processes have the account's own host uid,
-  which `imds_guard` allows; without it they would get a subordinate uid and
-  be refused. Read-only root filesystem, no capabilities, `no-new-privileges`;
+  `--userns=keep-id` and `--user` set to the account's uid, so their
+  processes have the account's own host uid, which `imds_guard` allows;
+  otherwise they would get a subordinate uid and be refused (keep-id alone
+  isn't enough: the OCI CLI image sets `USER oracle`, uid 1000). Read-only root filesystem, no capabilities, `no-new-privileges`;
   the dump is staged in the account's private home. Output goes to the
-  journal: `sudo journalctl _SYSTEMD_USER_UNIT=tsis1linux-offsite-backup.service`
+  journal (`--cgroups=split` keeps the containers in the unit's cgroup, so
+  their lines are filed under the unit): `sudo journalctl _SYSTEMD_USER_UNIT=tsis1linux-offsite-backup.service`
   (the auditor can read it too). A failed run is retried up to 3 times, 10
   minutes apart. main-db's local nightly dump stays as the second copy.
 - **Who gets the instance principal.** Any process that can reach the
@@ -226,7 +228,8 @@ ssh mainapp sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-
   address on other ports and are untouched. The rule holds numeric uids
   resolved at run time, so re-run the role if one of those users is
   recreated. `verify` checks the API's user is refused and the backup user
-  gets through, the latter also from a keep-id container (listing the bucket).
+  gets through, the latter also from the backup's own container options
+  (listing the bucket).
 - **Restores.** `restore.yml` downloads on the laptop with your own OCI session (main-db
   can't reach the bucket, mainapp may not read it) and copies the dump to
   main-db; it picks the newest by upload time, which the uploader can't

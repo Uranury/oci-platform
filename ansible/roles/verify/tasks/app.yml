@@ -281,12 +281,13 @@
 
         # The same container options as the backup script. Listing the bucket
         # as the VM also proves the instance principal works from a keep-id
-        # container, i.e. that the metadata guard lets it through.
+        # container with --user, i.e. that the metadata guard lets it through.
         - name: "Off-site backup: read the newest dump in the bucket"
           ansible.builtin.shell: |
             set -euo pipefail
             cd /
-            podman run --rm --pull=never --network=host --userns=keep-id \
+            podman run --rm --pull=never --network=host \
+              --userns=keep-id --user "$(id -u):$(id -g)" \
               --read-only --cap-drop=all --security-opt=no-new-privileges --env HOME=/tmp \
               {{ oci_cli_image }} --auth instance_principal os object list \
               --namespace {{ offsite_backup_namespace }} --bucket-name {{ offsite_backup_bucket }} \

@@ -18,16 +18,21 @@ name="{{ offsite_backup_prefix }}{{ db_name }}-$(date -u +%Y%m%dT%H%M%SZ).dump"
 tmp=$(mktemp -d -p "$HOME" dump.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 
-# --userns=keep-id: the containers' processes run as this account's own host
-#   uid, not a subordinate one, so the dump file belongs to it and the
-#   metadata-service guard (imds_guard) lets the OCI CLI through.
+# --userns=keep-id with --user: the containers' processes run as this
+#   account's own host uid, not a subordinate one, so they can read the dump
+#   (0600, in a 0700 directory) and the metadata-service guard (imds_guard)
+#   lets the OCI CLI through. keep-id alone is not enough: the OCI CLI image
+#   sets USER oracle (uid 1000), which would map to a subordinate uid.
 # --network=host: the database's private address and the metadata service.
 # --log-driver=passthrough: their output goes straight to this unit's journal.
+# --cgroups=split: the containers stay in this unit's cgroup; otherwise
+#   journald files their output under a libpod-*.scope, not this unit.
 # --read-only keeps /tmp writable (a tmpfs), hence HOME=/tmp.
 ctr() {
-  podman run --rm --pull=never --network=host --userns=keep-id \
+  podman run --rm --pull=never --network=host \
+    --userns=keep-id --user "$(id -u):$(id -g)" \
     --read-only --cap-drop=all --security-opt=no-new-privileges \
-    --log-driver=passthrough --env HOME=/tmp "$@"
+    --log-driver=passthrough --cgroups=split --env HOME=/tmp "$@"
 }
 oci() {
   ctr --volume "$tmp:/dump:ro" {{ oci_cli_image }} --auth instance_principal "$@"

@@ -47,8 +47,10 @@ offsite_backup_max_age_hours: 26
 oci_cli_image: ghcr.io/oracle/oci-cli@sha256:1c8d20a21aae00b346eb194099de74f3aa3eb8c000f045dd64dead61a26c64e3
 # The backup runs as this fixed system account (users role), so the
 # metadata-service guard below can name it. Its containers run with
-# --userns=keep-id: their processes keep this account's own host uid, which
-# the guard allows, instead of a subordinate uid, which it refuses.
+# --userns=keep-id and --user <its uid>: their processes keep this account's
+# own host uid, which the guard allows, instead of a subordinate uid, which it
+# refuses. keep-id alone isn't enough when the image sets USER (the OCI CLI
+# image runs as oracle, uid 1000, which maps to a subordinate uid).
 offsite_backup_user: "{{ app_name }}-backup"
 # Its home holds its image store; dumps are staged there too, never in /tmp.
 offsite_backup_home: /var/lib/{{ app_name }}-backup
