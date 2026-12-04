@@ -1,0 +1,24 @@
+---
+# Staging overrides for staging-app. Keep in step with staging-db.yml.
+
+# infra/staging's private IPs. group_vars/all holds production's .70 / .113;
+# the roles read these for listen_addresses, pg_hba, the db firewall rule and
+# DATABASE_URL. hosts.yml's vars rank below group_vars and would lose.
+app_private_ip: 10.0.0.80
+db_private_ip: 10.0.0.123
+
+# Staging's own secrets, not production's: random, generated on the first
+# run and kept on this laptop in ansible/.build/staging/ (gitignored).
+db_password: "{{ lookup('ansible.builtin.password', playbook_dir ~ '/.build/staging/db_password', chars=['ascii_letters', 'digits'], length=32) }}"
+jwt_secret: "{{ lookup('ansible.builtin.password', playbook_dir ~ '/.build/staging/jwt_secret', chars=['ascii_letters', 'digits'], length=48) }}"
+
+# 1 GB of RAM (E2.1.Micro).
+swap_size_mb: 1024
+
+# No domain points here: plain HTTP, reachable from admin_cidr only (NSG).
+tls_enabled: false
+
+# Staging's dumps go under their own prefix, which production's restore never
+# lists. restore.yml runs on localhost, which keeps group_vars/all's db/, so a
+# staging restore takes production's newest dump.
+offsite_backup_prefix: staging/

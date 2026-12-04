@@ -25,6 +25,7 @@
   roles:
     - { role: native_guard, tags: [always] }
     - { role: base, tags: [base] }
+    - { role: swap, tags: [swap] }
     - { role: users, tags: [users] }
     - { role: sudoers, tags: [sudoers] }
     - { role: ssh, tags: [ssh] }
@@ -40,6 +41,7 @@
   roles:
     - { role: native_guard, tags: [always] }
     - { role: base, tags: [base] }
+    - { role: swap, tags: [swap] }
     - { role: users, tags: [users] }
     - { role: sudoers, tags: [sudoers] }
     - { role: ssh, tags: [ssh] }

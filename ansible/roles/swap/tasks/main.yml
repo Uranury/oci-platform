@@ -1,0 +1,62 @@
+---
+# A swapfile for small VMs (the 1 GB E2.1.Micro staging pair): without it, a
+# memory spike (apt, the first container from an image, pg_dump) can wake the
+# OOM killer. Skipped when swap_size_mb is 0. Changing the size later is not
+# handled: swapoff and remove the file by hand first.
+- name: Add the swapfile
+  when: swap_size_mb | int > 0
+  block:
+    - name: Look for the swapfile
+      ansible.builtin.stat:
+        path: "{{ swap_file }}"
+      register: swap_stat
+
+    # dd, not fallocate: swap on a file with holes is refused by some
+    # filesystems, and this runs once.
+    - name: Create the swapfile
+      ansible.builtin.command: dd if=/dev/zero of={{ swap_file }} bs=1M count={{ swap_size_mb | int }} status=none
+      when: not swap_stat.stat.exists
+      changed_when: true
+
+    - name: Keep the swapfile readable by root only
+      ansible.builtin.file:
+        path: "{{ swap_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Check whether the file is formatted as swap
+      ansible.builtin.command: blkid -o value -s TYPE {{ swap_file }}
+      register: swap_type
+      changed_when: false
+      failed_when: false
+
+    - name: Format the swapfile
+      ansible.builtin.command: mkswap {{ swap_file }}
+      when: swap_type.stdout != 'swap'
+      changed_when: true
+
+    - name: Use it at boot
+      ansible.posix.mount:
+        src: "{{ swap_file }}"
+        path: none
+        fstype: swap
+        opts: sw
+        state: present
+
+    - name: Check whether it is in use
+      ansible.builtin.command: swapon --show=NAME --noheadings
+      register: swap_active
+      changed_when: false
+
+    - name: Turn it on
+      ansible.builtin.command: swapon {{ swap_file }}
+      when: swap_file not in swap_active.stdout_lines
+      changed_when: true
+
+    - name: Prefer RAM, swap only under pressure
+      ansible.posix.sysctl:
+        name: vm.swappiness
+        value: "{{ swap_swappiness }}"
+        sysctl_file: /etc/sysctl.d/60-swappiness.conf
+        state: present

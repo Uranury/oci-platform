@@ -39,3 +39,6 @@ ansible/.ansible/
 
 # Coursework brief (local copy)
 sis5.md
+
+# Written by infra/staging (tofu apply): staging-app's ephemeral IP
+ansible/inventory-staging/group_vars/all/tofu.yml

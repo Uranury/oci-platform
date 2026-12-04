@@ -31,6 +31,7 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 | Role | Hosts | Replaces |
 |---|---|---|
 | `base` | all | SIS #1 checklist: upgrade, hostname, timezone, `ncurses-term`, `acl`; SIS #3: purge `rpcbind`/`nfs-common` |
+| `swap` | all | new: a swapfile of `swap_size_mb` (0, none, except on the 1 GB staging Micros), `vm.swappiness` 10 |
 | `users` | all | `setup-users.sh` |
 | `sudoers` | all | `setup-sudoers.sh` (`visudo -cf` before install) |
 | `ssh` | all | `setup-ssh.sh key` / `harden` (`sshd -t` before install) |
@@ -119,6 +120,20 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
    ```
    ansible-playbook site.yml --ask-vault-pass --tags verify
    ```
+
+## Staging (the E2.1.Micro pair)
+
+`infra/staging/` (OpenTofu, its own state) creates two Always Free
+VM.Standard.E2.1.Micro VMs, `staging-app` (10.0.0.80, ephemeral public IP,
+HTTP from `admin_cidr` only) and `staging-db` (10.0.0.123, no public IP), in
+production's subnet with their own NSGs. `inventory-staging/` runs the same
+roles on them, with a 1 GB swapfile, plain HTTP, its own random secrets
+(`.build/staging/`) and off-site dumps under `staging/`. `restore.yml` still
+picks production's newest dump (`db/`), so a staging rebuild restores real
+data. `tofu destroy` there can't touch production. The order from scratch is
+in `inventory-staging/hosts.yml`; `infra/staging/rebuild.sh` runs all of it,
+from `tofu destroy` to a clean `tofu plan`, and keeps a log in
+`infra/staging/logs/`.
 
 ## Everyday commands
 
