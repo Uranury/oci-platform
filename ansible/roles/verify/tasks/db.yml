@@ -130,7 +130,11 @@
         pg dropdb --if-exists {{ verify_restore_db }}
         pg createdb {{ verify_restore_db }}
         pg pg_restore --no-owner --exit-on-error --dbname={{ verify_restore_db }} < "$dump"
-        pg psql -d {{ verify_restore_db }} -Atc "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1"
+        tables="SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1"
+        # The live tables first, then (after a marker) those of the restored copy.
+        pg psql -d {{ db_name }} -Atc "$tables"
+        echo '--restored--'
+        pg psql -d {{ verify_restore_db }} -Atc "$tables"
         pg dropdb {{ verify_restore_db }}
       args:
         executable: /bin/bash
@@ -182,7 +186,20 @@
   changed_when: false
   failed_when: verify_pg_journal.rc != 0 or verify_pg_journal.stdout | length == 0
 
-- name: "Backup: the restored copy has the application tables"
+# The copy must match the live database. The application tables are required
+# only once the database has any: on a rebuild, main-db is checked while
+# appdb is still empty (before the restore and before the API migrates it).
+- name: "Backup: the restored copy matches the live database"
+  vars:
+    verify_live_tables: "{{ verify_restore.stdout_lines[: verify_restore.stdout_lines.index('--restored--')] }}"
+    verify_restored_tables: "{{ verify_restore.stdout_lines[verify_restore.stdout_lines.index('--restored--') + 1 :] }}"
   ansible.builtin.assert:
-    that: "['users', 'refresh_tokens', 'exercises', 'workouts', 'workout_sets'] | difference(verify_restore.stdout_lines) | length == 0"
-    success_msg: "restored tables: {{ verify_restore.stdout_lines | join(', ') }}"
+    that:
+      - verify_restored_tables == verify_live_tables
+      - >-
+        verify_live_tables | length == 0
+        or ['users', 'refresh_tokens', 'exercises', 'workouts', 'workout_sets'] | difference(verify_restored_tables) | length == 0
+    success_msg: >-
+      {{ ('restored tables: ' ~ verify_restored_tables | join(', ')) if verify_live_tables
+         else db_name ~ ' is still empty (before the restore or the first API start); the empty round trip works' }}
+    fail_msg: "live: {{ verify_live_tables | join(', ') or 'none' }}; restored: {{ verify_restored_tables | join(', ') or 'none' }}"

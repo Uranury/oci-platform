@@ -34,7 +34,8 @@ resource "oci_objectstorage_object_lifecycle_policy" "backups" {
     time_unit   = "DAYS"
 
     object_name_filter {
-      inclusion_prefixes = [local.backup_prefix]
+      # Staging's dumps are copies of production's data: same retention.
+      inclusion_prefixes = [local.backup_prefix, local.staging_backup_prefix]
     }
   }
 
@@ -55,4 +56,6 @@ resource "oci_objectstorage_object_lifecycle_policy" "backups" {
 
 locals {
   backup_prefix = "db/"
+  # The staging pair (staging/, inventory-staging) uploads here.
+  staging_backup_prefix = "staging/"
 }

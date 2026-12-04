@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+tenancy_ocid = "ocid1.tenancy.oc1..xxxx"
+# compartment_ocid = "ocid1.compartment.oc1..xxxx"   # default: root
+# Your own address: staging-app answers HTTP to this block only.
+admin_cidr = "203.0.113.7/32"

@@ -1,0 +1,7 @@
+---
+# Size of /swapfile in MiB; 0 (production, the lab) means no swapfile.
+# The 1 GB staging Micros set it (inventory-staging).
+swap_size_mb: 0
+swap_file: /swapfile
+# Swap only under real memory pressure: it is a safety net, not extra RAM.
+swap_swappiness: 10

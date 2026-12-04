@@ -3,7 +3,7 @@
 #   mainapp  (main_arm_server)  nginx + the API      10.0.0.70, 92.5.116.46
 #   main-db  (main_db)          PostgreSQL           10.0.0.113, no public IP
 #
-# Both: VM.Standard.A1.Flex (Ampere, aarch64), 1 OCPU, 6 GB RAM, a 47 GB
+# Both: VM.Standard.A1.Flex (Ampere, aarch64), 1 OCPU, 6 GB RAM, a 47 GB (50 if recreated)
 # boot volume at 10 VPUs/GB (Balanced), Ubuntu 24.04, AD-2. That is the whole
 # Always Free A1 allowance of this tenancy (2 OCPU, 12 GB).
 #
@@ -35,25 +35,23 @@ locals {
 
   instances = {
     app = {
-      display_name   = "main_arm_server"
-      hostname_label = "first-vnic" # the console's default; the OS hostname is set by Ansible
-      vnic_name      = "first-vnic"
-      fault_domain   = "FAULT-DOMAIN-1"
-      private_ip     = var.app_private_ip
-      nsg_id         = oci_core_network_security_group.app.id
-      ssh_key_file   = "${path.module}/../ansible/files/keys/admin-mainapp.pub"
+      display_name = "main_arm_server"
+      vnic_name    = "first-vnic"
+      fault_domain = "FAULT-DOMAIN-1"
+      private_ip   = var.app_private_ip
+      nsg_id       = oci_core_network_security_group.app.id
+      ssh_key_file = "${path.module}/../ansible/files/keys/admin-mainapp.pub"
       # The tag the backup bucket's dynamic group matches (iam.tf).
       defined_tags = { "${oci_identity_tag_namespace.app.name}.${oci_identity_tag.role.name}" = "app" }
     }
     db = {
-      display_name   = "main_db"
-      hostname_label = "main-db"
-      vnic_name      = "main_db"
-      fault_domain   = "FAULT-DOMAIN-2"
-      private_ip     = var.db_private_ip
-      nsg_id         = oci_core_network_security_group.db.id
-      ssh_key_file   = "${path.module}/../ansible/files/keys/admin-main-db.pub"
-      defined_tags   = {}
+      display_name = "main_db"
+      vnic_name    = "main_db"
+      fault_domain = "FAULT-DOMAIN-2"
+      private_ip   = var.db_private_ip
+      nsg_id       = oci_core_network_security_group.db.id
+      ssh_key_file = "${path.module}/../ansible/files/keys/admin-main-db.pub"
+      defined_tags = {}
     }
   }
 }
@@ -74,21 +72,24 @@ resource "oci_core_instance" "vm" {
   }
 
   source_details {
-    source_type             = "image"
-    source_id               = var.instance_image_id
-    boot_volume_size_in_gbs = 47
+    source_type = "image"
+    source_id   = var.instance_image_id
+    # OCI's minimum for a new boot volume. The running VMs have 47 GB (the
+    # console allowed it then); see ignore_changes.
+    boot_volume_size_in_gbs = 50
     boot_volume_vpus_per_gb = 10
   }
 
   create_vnic_details {
-    subnet_id      = oci_core_subnet.main.id
-    nsg_ids        = [each.value.nsg_id]
-    private_ip     = each.value.private_ip
-    display_name   = each.value.vnic_name
-    hostname_label = each.value.hostname_label
+    subnet_id    = oci_core_subnet.main.id
+    nsg_ids      = [each.value.nsg_id]
+    private_ip   = each.value.private_ip
+    display_name = each.value.vnic_name
     # No ephemeral public IP: mainapp gets the reserved one below, main-db
     # none (a temporary one is added by hand for apt_online).
-    assign_public_ip          = false
+    assign_public_ip = false
+    # No VCN DNS name, so no hostname_label: OCI refuses a label without a
+    # DNS record when creating a VM. The OS hostname is Ansible's (base role).
     assign_private_dns_record = false
   }
 
@@ -134,6 +135,12 @@ resource "oci_core_instance" "vm" {
       # mainapp's VNIC reports a public IP (the reserved one), which the
       # provider reads as assign_public_ip = true.
       create_vnic_details[0].assign_public_ip,
+      # The imported VNICs still carry the console's labels (first-vnic,
+      # main-db); a recreated VM gets none.
+      create_vnic_details[0].hostname_label,
+      # Keep the running VMs' 47 GB boot volumes as they are: resizing would
+      # take the last 6 GB of the free 200 GB, which staging's 2 x 50 GB need.
+      source_details[0].boot_volume_size_in_gbs,
     ]
   }
 }
