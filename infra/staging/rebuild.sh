@@ -1,18 +1,29 @@
 #!/usr/bin/env bash
-# Delete the staging pair and recreate it from scratch (SIS5, task 4):
-# OpenTofu destroys and recreates the two VMs, Ansible builds them, the
-# database gets production's newest off-site dump, and every check runs.
+# The single button: provisions the whole project from scratch on the
+# staging pair, or deletes and recreates it if it exists (SIS5, task 4).
+# OpenTofu (re)creates the two VMs, Ansible builds them, the database gets
+# production's newest off-site dump, every check runs, and it ends by listing
+# the running VMs as OCI sees them.
 #
-#   infra/staging/rebuild.sh          asks before destroying
-#   infra/staging/rebuild.sh --yes    doesn't ask
+#   infra/staging/rebuild.sh          asks first if there is something to destroy
+#   infra/staging/rebuild.sh --yes    never asks
+#
+# Also the GitHub button: .github/workflows/staging-rebuild.yml runs it on a
+# self-hosted runner on the operator's machine.
 #
 # Needs: tofu, ansible-playbook, the oci CLI with a session for the DEFAULT
 # profile (oci session authenticate --profile-name DEFAULT --region
-# eu-frankfurt-1), infra/staging/terraform.tfvars, and the admin keys named in
-# ansible/inventory-staging/hosts.yml. A log of the whole run is written to
-# infra/staging/logs/ (gitignored).
+# eu-frankfurt-1), and the admin keys named in
+# ansible/inventory-staging/hosts.yml. Everything that must survive between
+# runs lives outside the checkout, in $OVERLIFT_STAGING_HOME (default
+# ~/.config/overlift-staging), so this working copy and the runner's share it:
+#   terraform.tfvars    the variables (see terraform.tfvars.example)
+#   terraform.tfstate   OpenTofu's state
+#   secrets/            staging's generated database password and JWT secret
+#   logs/               a log of every run
 #
 # The order, and why (see also inventory-staging/hosts.yml):
+#   0. tofu init, Ansible collections   a fresh checkout needs both
 #   1. tofu destroy                     the VMs, their NSGs and public IPs
 #   2. tofu apply, db_public_ip=true    staging-db gets egress for apt and the pull
 #   3. forget the old host keys, wait for SSH and cloud-init
@@ -22,42 +33,93 @@
 #                                       before the API ever starts (it would
 #                                       migrate an empty appdb, and the restore
 #                                       refuses a non-empty one)
-#   7. site.yml on staging-app          nginx, the API, the off-site backup
-#                                       (its checks wait for step 9)
-#   8. an off-site backup               verify wants a recent dump in staging/
-#   9. site.yml on both                 the second run: changes nothing, and
+#   7. site.yml on staging-app          nginx, the API (its checks run once,
+#                                       in step 8)
+#   8. site.yml on both                 the second run: changes nothing, and
 #                                       runs every check
-#  10. tofu plan                        must show no changes
+#   9. tofu plan                        must show no changes
+#  10. oci compute instance list        the two VMs, RUNNING
+# Staging makes no off-site backups and has no access to the bucket
+# (infra/staging/instances.tf); the restore downloads with your own login.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+export OVERLIFT_STAGING_HOME="${OVERLIFT_STAGING_HOME:-$HOME/.config/overlift-staging}"
+home_dir=$OVERLIFT_STAGING_HOME
+tfvars=$home_dir/terraform.tfvars
 ansible_dir=$(cd "$here/../../ansible" && pwd)
 inv=inventory-staging/hosts.yml
 profile=DEFAULT
 
 yes=false
-case "${1:-}" in
-  --yes) yes=true ;;
-  "") ;;
-  *) echo "usage: $0 [--yes]" >&2; exit 2 ;;
-esac
+# --summary: the full output goes to the log only; the terminal gets the step
+# banners, the smoke tests' recap and the VM list. The GitHub button uses it
+# (the default there): a public repository's run logs are public, and the full
+# output has the operator's address (admin_cidr), the tenancy OCID and the
+# email OCI tags resources with.
+summary=${GITHUB_ACTIONS:-false}
+for arg in "$@"; do
+  case $arg in
+    --yes) yes=true ;;
+    --summary) summary=true ;;
+    *) echo "usage: $0 [--yes] [--summary]" >&2; exit 2 ;;
+  esac
+done
 
-mkdir -p "$here/logs"
-log="$here/logs/rebuild-$(date -u +%Y%m%dT%H%M%SZ).log"
-exec > >(tee -a "$log") 2>&1
+mkdir -p "$home_dir/logs"
+chmod 0700 "$home_dir"
+log_name=rebuild-$(date -u +%Y%m%dT%H%M%SZ).log
+log=$home_dir/logs/$log_name
+# fd 3: what the terminal (or the Actions log) shows.
+if [ "$summary" = true ]; then
+  exec 3>&1 >>"$log" 2>&1
+else
+  exec > >(tee -a "$log") 2>&1
+  exec 3>/dev/null
+fi
+# Shown in summary mode as well as logged; in full mode stdout already is both.
+show() {
+  printf '%s\n' "$@"
+  [ "$summary" = true ] && printf '%s\n' "$@" >&3
+  return 0
+}
+
+# The variables for every command that reads them; init, output and state don't.
+for cmd in plan apply destroy; do
+  export "TF_CLI_ARGS_$cmd=-var-file=$tfvars"
+done
 
 start=$(date +%s)
 step_no=0
+step_name=
 step() {
   step_no=$((step_no + 1))
-  printf '\n==== %s  step %d: %s  (%s since start)\n' "$(date -u +%H:%M:%S)" "$step_no" "$*" \
-    "$(elapsed)"
+  step_name=$*
+  show "" "$(printf '==== %s  step %d: %s  (%s since start)' "$(date -u +%H:%M:%S)" "$step_no" "$*" "$(elapsed)")"
 }
 elapsed() {
   local s=$(( $(date +%s) - start ))
   printf '%dm%02ds' $((s / 60)) $((s % 60))
 }
-die() { echo "rebuild: $*" >&2; exit 1; }
+die() { show "rebuild: $*"; exit 1; }
+# A path with $HOME spelled ~, so the Actions log doesn't show the account name.
+# The ~ is display text, not an expansion.
+# shellcheck disable=SC2088
+tilde() {
+  case $1 in
+    "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+# Whatever ends the run, say where and point at the full log.
+finish() {
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    show "" "==== FAILED in step $step_no ($step_name) after $(elapsed), exit $rc" \
+      "full log on the operator's machine: $(tilde "$log")"
+  fi
+}
+trap finish EXIT
 
 tf() { tofu -chdir="$here" "$@"; }
 ap() { (cd "$ansible_dir" && ansible-playbook -i "$inv" "$@"); }
@@ -67,7 +129,11 @@ an() { (cd "$ansible_dir" && ansible -i "$inv" "$@"); }
 # extends it (up to the session's 24-hour limit) without a new browser login.
 session() {
   oci session refresh --profile "$profile" >/dev/null 2>&1 || true
-  oci session validate --profile "$profile" 2>&1 | grep -q 'Session is valid' ||
+  # Captured first: grep -q in a pipe can end it early, and pipefail would
+  # count that as a failure.
+  local out
+  out=$(oci session validate --profile "$profile" 2>&1 || true)
+  grep -q 'Session is valid' <<<"$out" ||
     die "no valid OCI session: oci session authenticate --profile-name $profile --region eu-frankfurt-1"
 }
 
@@ -75,16 +141,30 @@ step "preflight"
 for cmd in tofu ansible-playbook ansible oci ssh-keygen; do
   command -v "$cmd" >/dev/null || die "$cmd is not installed"
 done
-[ -f "$here/terraform.tfvars" ] || die "missing $here/terraform.tfvars (see terraform.tfvars.example)"
+[ -f "$tfvars" ] || die "missing $tfvars (see infra/staging/terraform.tfvars.example)"
+for key in ~/.ssh/mainapp_keys ~/.ssh/maindbprivate.key; do
+  [ -r "$key" ] || die "missing SSH key $key (inventory-staging/hosts.yml)"
+done
 session
-echo "log: $log"
+show "log: $(tilde "$log")"
 
-if ! $yes; then
-  echo
-  echo "This destroys the staging VMs (overlift-staging-app, overlift-staging-db) and"
-  echo "everything else in infra/staging's state, then builds them again. Production"
-  echo "is a separate state and is not touched."
-  read -r -p "Type 'staging' to continue: " answer
+# A fresh checkout has neither: both are no-ops when already done.
+step "install the OpenTofu providers and Ansible collections"
+tf init -input=false -backend-config="path=$home_dir/terraform.tfstate"
+(cd "$ansible_dir" && ansible-galaxy collection install -r requirements.yml)
+
+# Ask only when there is something to destroy: from nothing, there isn't.
+if [ -n "$(tf state list 2>/dev/null)" ] && ! $yes; then
+  show "" \
+    "This destroys the staging VMs (overlift-staging-app, overlift-staging-db) and" \
+    "everything else in infra/staging's state, then builds them again. Production" \
+    "is a separate state and is not touched."
+  if [ "$summary" = true ]; then
+    printf "Type 'staging' to continue: " >&3
+    read -r answer
+  else
+    read -r -p "Type 'staging' to continue: " answer
+  fi
   [ "$answer" = staging ] || die "cancelled"
 fi
 
@@ -126,17 +206,18 @@ step "restore production's newest off-site dump into appdb"
 session
 ap restore.yml -e restore_target=appdb -e jump_user=ubuntu
 
-step "site.yml on staging-app (checks after the backup)"
+step "site.yml on staging-app (its checks run in the next step)"
 ap site.yml --limit staging-app -e bootstrap_user=ubuntu --skip-tags verify
 
-step "an off-site backup, as the timer would run it"
-an staging-app -b -m ansible.builtin.command \
-  -a 'systemctl --user --machine=tsis1linux-backup@ start tsis1linux-offsite-backup.service'
-an staging-app -b -m ansible.builtin.command \
-  -a 'journalctl -q --no-pager -o cat -n 3 _SYSTEMD_USER_UNIT=tsis1linux-offsite-backup.service'
-
 step "site.yml on both: nothing to change, every check"
-ap site.yml
+recap=$(mktemp)
+rc=0
+ap site.yml | tee "$recap" || rc=$?
+# The smoke tests' verdict, for the summary too (hosts and counts only), and
+# also when they fail.
+show "$(sed -n '/^PLAY RECAP/,$p' "$recap")"
+rm -f "$recap"
+[ "$rc" -eq 0 ] || die "site.yml failed (exit $rc)"
 
 step "tofu plan: no changes"
 session
@@ -148,4 +229,14 @@ case $rc in
   *) die "tofu plan failed" ;;
 esac
 
-printf '\n==== done in %s. staging-app: http://%s/   log: %s\n' "$(elapsed)" "$app_ip" "$log"
+step "the staging VMs, as OCI lists them"
+# The backticks are JMESPath literals for the CLI, not shell expansions.
+# shellcheck disable=SC2016
+oci compute instance list --profile "$profile" --auth security_token \
+  --compartment-id "$(tf output -raw compartment_id)" --lifecycle-state RUNNING \
+  --query 'data[?starts_with("display-name", `overlift-staging`)].{name:"display-name", shape:shape, state:"lifecycle-state", created:"time-created"}' \
+  --output table | tee /dev/fd/3
+
+show "" "==== done in $(elapsed)"
+# The full log only: the summary leaves the address out.
+echo "staging-app: http://$app_ip/   log: $log"

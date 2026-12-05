@@ -14,9 +14,12 @@ locals {
       assign_public_ip = true
       # Production's admin keys: the same laptop logs in to both pairs.
       ssh_key_file = "${path.module}/../../ansible/files/keys/admin-mainapp.pub"
-      # The tag the backup bucket's dynamic group matches (../iam.tf): staging
-      # uploads its dumps as itself, under its own prefix (inventory-staging).
-      defined_tags = { "${var.app_name}.role" = "app" }
+      # No overlift.role = app tag: that tag puts a VM in the dynamic group
+      # that may add objects anywhere in the backup bucket (../iam.tf), and
+      # the policy can't limit it to a prefix. Staging makes no off-site
+      # backups (inventory-staging) and its restores download with the
+      # operator's login, so it needs no access to the bucket at all.
+      defined_tags = {}
     }
     db = {
       private_ip       = var.db_private_ip

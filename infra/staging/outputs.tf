@@ -1,3 +1,7 @@
+output "compartment_id" {
+  value = local.compartment_id
+}
+
 output "app_public_ip" {
   value = oci_core_instance.vm["app"].public_ip
 }

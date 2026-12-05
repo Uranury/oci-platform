@@ -1,0 +1,51 @@
+# The single button: provisions the whole project from scratch on the staging
+# pair (infra/staging/rebuild.sh), or deletes and recreates it if it exists.
+# Actions -> "Staging: rebuild from scratch" -> Run workflow.
+#
+# It runs on a self-hosted runner on the operator's machine, never on
+# GitHub's runners: the OCI login, the SSH keys, OpenTofu's state and the
+# staging secrets stay there (~/.config/overlift-staging, ~/.oci, ~/.ssh) and
+# are never GitHub secrets. Before pressing the button:
+#   - start the runner (ansible/README.md, "Staging from GitHub");
+#   - oci session authenticate --profile-name DEFAULT --region eu-frankfurt-1
+#     (a session can be refreshed for 24 hours; the run refreshes it).
+#
+# Only people with write access can run it (workflow_dispatch). This run's
+# log shows a summary: the step banners with times, the smoke tests' recap
+# and the VMs as OCI lists them. The repository is public and so are run logs
+# and artifacts, so the full log (addresses, OCIDs, the email OCI tags
+# resources with) stays on the runner's machine, in
+# ~/.config/overlift-staging/logs/; the summary names the file.
+name: "Staging: rebuild from scratch"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One rebuild at a time; a second press waits instead of racing the first.
+concurrency:
+  group: staging-rebuild
+  cancel-in-progress: false
+
+jobs:
+  rebuild:
+    # The label is given to the runner when it is registered.
+    runs-on: [self-hosted, overlift-staging]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # deploy_release deploys the newest v* tag (git describe).
+          fetch-depth: 0
+
+      # The runner starts with a minimal PATH; the tools are where Homebrew
+      # and pip --user put them.
+      - name: Find the tools
+        run: |
+          echo /opt/homebrew/bin >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Rebuild the staging pair
+        run: infra/staging/rebuild.sh --yes

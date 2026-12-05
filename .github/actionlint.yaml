@@ -1,0 +1,4 @@
+# Labels of our self-hosted runners (actionlint checks runs-on against them).
+self-hosted-runner:
+  labels:
+    - overlift-staging

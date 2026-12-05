@@ -1,6 +1,6 @@
 # The staging pair: two Always Free VM.Standard.E2.1.Micro VMs (x86_64, 1/8
 # OCPU, 1 GB) that run the same Ansible roles as production (Podman: the API,
-# PostgreSQL, the off-site backup). This is the pair SIS5's "delete all your
+# PostgreSQL; not the off-site backup). This is the pair SIS5's "delete all your
 # VMs and recreate them from scratch" runs on:
 #
 #   tofu destroy && tofu apply
@@ -15,6 +15,12 @@
 
 terraform {
   required_version = ">= 1.6.0"
+
+  # Local state, but outside the checkout, so a run from the GitHub button
+  # (a self-hosted runner, which works in its own checkout) and a run from
+  # this working copy see the same state. rebuild.sh sets the path:
+  #   tofu init -backend-config=path=$HOME/.config/overlift-staging/terraform.tfstate
+  backend "local" {}
 
   required_providers {
     oci = {
