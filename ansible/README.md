@@ -127,10 +127,12 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 VM.Standard.E2.1.Micro VMs, `staging-app` (10.0.0.80, ephemeral public IP,
 HTTP from `admin_cidr` only) and `staging-db` (10.0.0.123, no public IP), in
 production's subnet with their own NSGs. `inventory-staging/` runs the same
-roles on them, with a 1 GB swapfile, plain HTTP, its own random secrets
-(`.build/staging/`) and off-site dumps under `staging/`. `restore.yml` still
-picks production's newest dump (`db/`), so a staging rebuild restores real
-data. `tofu destroy` there can't touch production. The order from scratch is
+roles on them, with a 1 GB swapfile, plain HTTP, its own random secrets and
+no off-site backups: staging-app has no `overlift.role = app` tag, so it can't
+reach the bucket (the policy can't limit the app tag to a prefix, so a tagged
+staging could add objects under production's `db/`). `restore.yml` downloads
+production's newest dump with your own OCI login, so a staging rebuild still
+restores real data. `tofu destroy` there can't touch production. The order from scratch is
 in `inventory-staging/hosts.yml`; `infra/staging/rebuild.sh` runs all of it,
 from `tofu destroy` to a clean `tofu plan` and the list of running VMs.
 What must outlive a run lives outside the checkout, in

@@ -21,7 +21,8 @@ swap_size_mb: 1024
 # No domain points here: plain HTTP, reachable from admin_cidr only (NSG).
 tls_enabled: false
 
-# Staging's dumps go under their own prefix, which production's restore never
-# lists. restore.yml runs on localhost, which keeps group_vars/all's db/, so a
-# staging restore takes production's newest dump.
-offsite_backup_prefix: staging/
+# No off-site backups: uploading needs the bucket's dynamic group, which may
+# add objects anywhere in the bucket (production's db/ included), so staging
+# gets no tag and no access (infra/staging). Restores still work: restore.yml
+# downloads production's newest dump with the operator's own OCI login.
+offsite_backup_enabled: false

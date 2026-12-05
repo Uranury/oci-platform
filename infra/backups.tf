@@ -56,6 +56,8 @@ resource "oci_objectstorage_object_lifecycle_policy" "backups" {
 
 locals {
   backup_prefix = "db/"
-  # The staging pair (staging/, inventory-staging) uploads here.
+  # The staging pair uploaded here before it lost bucket access; kept so
+  # those dumps (copies of production's data) expire too. Remove after
+  # 2026-12-20, when the last of them is gone.
   staging_backup_prefix = "staging/"
 }

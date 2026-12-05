@@ -33,13 +33,14 @@
 #                                       before the API ever starts (it would
 #                                       migrate an empty appdb, and the restore
 #                                       refuses a non-empty one)
-#   7. site.yml on staging-app          nginx, the API, the off-site backup
-#                                       (its checks wait for step 9)
-#   8. an off-site backup               verify wants a recent dump in staging/
-#   9. site.yml on both                 the second run: changes nothing, and
+#   7. site.yml on staging-app          nginx, the API (its checks run once,
+#                                       in step 8)
+#   8. site.yml on both                 the second run: changes nothing, and
 #                                       runs every check
-#  10. tofu plan                        must show no changes
-#  11. oci compute instance list        the two VMs, RUNNING
+#   9. tofu plan                        must show no changes
+#  10. oci compute instance list        the two VMs, RUNNING
+# Staging makes no off-site backups and has no access to the bucket
+# (infra/staging/instances.tf); the restore downloads with your own login.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -205,14 +206,8 @@ step "restore production's newest off-site dump into appdb"
 session
 ap restore.yml -e restore_target=appdb -e jump_user=ubuntu
 
-step "site.yml on staging-app (checks after the backup)"
+step "site.yml on staging-app (its checks run in the next step)"
 ap site.yml --limit staging-app -e bootstrap_user=ubuntu --skip-tags verify
-
-step "an off-site backup, as the timer would run it"
-an staging-app -b -m ansible.builtin.command \
-  -a 'systemctl --user --machine=tsis1linux-backup@ start tsis1linux-offsite-backup.service'
-an staging-app -b -m ansible.builtin.command \
-  -a 'journalctl -q --no-pager -o cat -n 3 _SYSTEMD_USER_UNIT=tsis1linux-offsite-backup.service'
 
 step "site.yml on both: nothing to change, every check"
 recap=$(mktemp)
