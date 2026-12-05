@@ -112,8 +112,13 @@ tilde() {
   esac
 }
 # Whatever ends the run, say where and point at the full log.
+keepalive_pid=
 finish() {
   local rc=$?
+  if [ -n "$keepalive_pid" ]; then
+    kill "$keepalive_pid" 2>/dev/null || true
+    wait "$keepalive_pid" 2>/dev/null || true
+  fi
   if [ "$rc" -ne 0 ]; then
     show "" "==== FAILED in step $step_no ($step_name) after $(elapsed), exit $rc" \
       "full log on the operator's machine: $(tilde "$log")"
@@ -137,6 +142,24 @@ session() {
     die "no valid OCI session: oci session authenticate --profile-name $profile --region eu-frankfurt-1"
 }
 
+# A token can only be refreshed while it is still valid, and the Ansible
+# steps between two OCI steps (site.yml on staging-app, then the full run with
+# every check) can take longer than its hour on the Micros. So the session is
+# also refreshed every half hour in the background for the whole run; finish()
+# stops it. The sleep runs in the background so the TERM ends it at once
+# instead of leaving it behind. A failed refresh is left to the next session()
+# check, which says what to do.
+keepalive() {
+  local sleep_pid=
+  trap 'kill "$sleep_pid" 2>/dev/null; exit 0' TERM
+  while :; do
+    sleep 1800 &
+    sleep_pid=$!
+    wait "$sleep_pid" || true
+    oci session refresh --profile "$profile" >/dev/null 2>&1 || true
+  done
+}
+
 step "preflight"
 for cmd in tofu ansible-playbook ansible oci ssh-keygen; do
   command -v "$cmd" >/dev/null || die "$cmd is not installed"
@@ -146,6 +169,8 @@ for key in ~/.ssh/mainapp_keys ~/.ssh/maindbprivate.key; do
   [ -r "$key" ] || die "missing SSH key $key (inventory-staging/hosts.yml)"
 done
 session
+keepalive &
+keepalive_pid=$!
 show "log: $(tilde "$log")"
 
 # A fresh checkout has neither: both are no-ops when already done.
