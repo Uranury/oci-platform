@@ -7,4 +7,3 @@ crash.log
 *.tfplan
 imports.tf
 generated.tf
-logs/

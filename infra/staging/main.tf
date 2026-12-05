@@ -16,6 +16,12 @@
 terraform {
   required_version = ">= 1.6.0"
 
+  # Local state, but outside the checkout, so a run from the GitHub button
+  # (a self-hosted runner, which works in its own checkout) and a run from
+  # this working copy see the same state. rebuild.sh sets the path:
+  #   tofu init -backend-config=path=$HOME/.config/overlift-staging/terraform.tfstate
+  backend "local" {}
+
   required_providers {
     oci = {
       source  = "oracle/oci"

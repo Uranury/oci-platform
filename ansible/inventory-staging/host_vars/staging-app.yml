@@ -8,9 +8,12 @@ app_private_ip: 10.0.0.80
 db_private_ip: 10.0.0.123
 
 # Staging's own secrets, not production's: random, generated on the first
-# run and kept on this laptop in ansible/.build/staging/ (gitignored).
-db_password: "{{ lookup('ansible.builtin.password', playbook_dir ~ '/.build/staging/db_password', chars=['ascii_letters', 'digits'], length=32) }}"
-jwt_secret: "{{ lookup('ansible.builtin.password', playbook_dir ~ '/.build/staging/jwt_secret', chars=['ascii_letters', 'digits'], length=48) }}"
+# run and kept on the operator's machine outside the checkout, so the GitHub
+# button's runner and a run from the working copy use the same ones
+# ($OVERLIFT_STAGING_HOME, default ~/.config/overlift-staging; rebuild.sh).
+staging_secrets_dir: "{{ lookup('ansible.builtin.env', 'OVERLIFT_STAGING_HOME', default='~/.config/overlift-staging') | expanduser }}/secrets"
+db_password: "{{ lookup('ansible.builtin.password', staging_secrets_dir ~ '/db_password', chars=['ascii_letters', 'digits'], length=32) }}"
+jwt_secret: "{{ lookup('ansible.builtin.password', staging_secrets_dir ~ '/jwt_secret', chars=['ascii_letters', 'digits'], length=48) }}"
 
 # 1 GB of RAM (E2.1.Micro).
 swap_size_mb: 1024

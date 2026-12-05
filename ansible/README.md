@@ -132,8 +132,41 @@ roles on them, with a 1 GB swapfile, plain HTTP, its own random secrets
 picks production's newest dump (`db/`), so a staging rebuild restores real
 data. `tofu destroy` there can't touch production. The order from scratch is
 in `inventory-staging/hosts.yml`; `infra/staging/rebuild.sh` runs all of it,
-from `tofu destroy` to a clean `tofu plan`, and keeps a log in
-`infra/staging/logs/`.
+from `tofu destroy` to a clean `tofu plan` and the list of running VMs.
+What must outlive a run lives outside the checkout, in
+`~/.config/overlift-staging/` (`OVERLIFT_STAGING_HOME`): `terraform.tfvars`,
+OpenTofu's state, staging's generated secrets and a log of every run.
+`infra/staging/terraform.tfvars` may be a link to that file, for running
+`tofu` there by hand.
+
+### Staging from GitHub (the single button)
+
+Actions → **Staging: rebuild from scratch** → Run workflow runs
+`rebuild.sh --yes` on a self-hosted runner on the operator's laptop, so the
+OCI login, SSH keys, state and secrets never become GitHub secrets. The run's
+log shows a summary (step banners with times, the smoke tests' recap, the VMs
+as OCI lists them); run logs of a public repository are public, so the full
+log, with addresses, OCIDs and the email OCI tags resources with, stays in
+`~/.config/overlift-staging/logs/`.
+
+Set up the runner once:
+
+1. Repository Settings → Actions → Runners → New self-hosted runner, macOS
+   ARM64. Download and unpack it outside the repository, e.g. `~/actions-runner`.
+2. `./config.sh --url https://github.com/Uranury/oci-platform --token <token from that page> --name <laptop> --labels overlift-staging --unattended`
+3. Settings → Actions → General → "Approval for running fork pull request
+   workflows from contributors": **Require approval for all external
+   contributors**. In a public repository a pull request from a fork runs its
+   *own* workflow files, so without approval anyone could aim a job at this
+   runner, which runs as your account on your laptop.
+
+For each run:
+
+1. `oci session authenticate --profile-name DEFAULT --region eu-frankfurt-1`
+   (the run refreshes it, for up to 24 hours).
+2. In `~/actions-runner`: `./run.sh`, and leave it in the foreground. Don't
+   install it as a service: online only while you need it.
+3. Press the button. Stop the runner (Ctrl-C) when the run is over.
 
 ## Everyday commands
 
