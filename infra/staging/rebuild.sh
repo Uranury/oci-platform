@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Delete the staging pair and recreate it from scratch (SIS5, task 4):
-# OpenTofu destroys and recreates the two VMs, Ansible builds them, the
-# database gets production's newest off-site dump, and every check runs.
+# The single button: provisions the whole project from scratch on the
+# staging pair, or deletes and recreates it if it exists (SIS5, task 4).
+# OpenTofu (re)creates the two VMs, Ansible builds them, the database gets
+# production's newest off-site dump, every check runs, and it ends by listing
+# the running VMs as OCI sees them.
 #
-#   infra/staging/rebuild.sh          asks before destroying
-#   infra/staging/rebuild.sh --yes    doesn't ask
+#   infra/staging/rebuild.sh          asks first if there is something to destroy
+#   infra/staging/rebuild.sh --yes    never asks
 #
 # Needs: tofu, ansible-playbook, the oci CLI with a session for the DEFAULT
 # profile (oci session authenticate --profile-name DEFAULT --region
@@ -13,6 +15,7 @@
 # infra/staging/logs/ (gitignored).
 #
 # The order, and why (see also inventory-staging/hosts.yml):
+#   0. tofu init, Ansible collections   a fresh checkout needs both
 #   1. tofu destroy                     the VMs, their NSGs and public IPs
 #   2. tofu apply, db_public_ip=true    staging-db gets egress for apt and the pull
 #   3. forget the old host keys, wait for SSH and cloud-init
@@ -28,6 +31,7 @@
 #   9. site.yml on both                 the second run: changes nothing, and
 #                                       runs every check
 #  10. tofu plan                        must show no changes
+#  11. oci compute instance list        the two VMs, RUNNING
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -76,10 +80,19 @@ for cmd in tofu ansible-playbook ansible oci ssh-keygen; do
   command -v "$cmd" >/dev/null || die "$cmd is not installed"
 done
 [ -f "$here/terraform.tfvars" ] || die "missing $here/terraform.tfvars (see terraform.tfvars.example)"
+for key in ~/.ssh/mainapp_keys ~/.ssh/maindbprivate.key; do
+  [ -r "$key" ] || die "missing SSH key $key (inventory-staging/hosts.yml)"
+done
 session
 echo "log: $log"
 
-if ! $yes; then
+# A fresh checkout has neither: both are no-ops when already done.
+step "install the OpenTofu providers and Ansible collections"
+tf init -input=false
+(cd "$ansible_dir" && ansible-galaxy collection install -r requirements.yml)
+
+# Ask only when there is something to destroy: from nothing, there isn't.
+if [ -n "$(tf state list 2>/dev/null)" ] && ! $yes; then
   echo
   echo "This destroys the staging VMs (overlift-staging-app, overlift-staging-db) and"
   echo "everything else in infra/staging's state, then builds them again. Production"
@@ -147,5 +160,13 @@ case $rc in
   2) die "tofu plan shows changes after the rebuild" ;;
   *) die "tofu plan failed" ;;
 esac
+
+step "the staging VMs, as OCI lists them"
+# The backticks are JMESPath literals for the CLI, not shell expansions.
+# shellcheck disable=SC2016
+oci compute instance list --profile "$profile" --auth security_token \
+  --compartment-id "$(tf output -raw compartment_id)" --lifecycle-state RUNNING \
+  --query 'data[?starts_with("display-name", `overlift-staging`)].{name:"display-name", shape:shape, state:"lifecycle-state", created:"time-created"}' \
+  --output table
 
 printf '\n==== done in %s. staging-app: http://%s/   log: %s\n' "$(elapsed)" "$app_ip" "$log"
