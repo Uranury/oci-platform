@@ -5,6 +5,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Uranury/oci-platform/internal/auth"
 	"github.com/gin-gonic/gin"
@@ -78,6 +79,14 @@ func NewRouter(authH *AuthHandler, exerciseH *ExerciseHandler, workoutH *Workout
 	r.NoRoute(func(c *gin.Context) {
 		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
 			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+			return
+		}
+		// No file has a name that isn't valid UTF-8 (scanners send overlong
+		// encodings like "..\xc0\xaf" to slip "../" past filters). The
+		// embedded FS answers those with "invalid argument", which
+		// http.FileServer would turn into a 500, logged at ERROR.
+		if !utf8.ValidString(c.Request.URL.Path) {
+			http.NotFound(c.Writer, c.Request)
 			return
 		}
 		// Vite puts a content hash in every file name under /assets/, so

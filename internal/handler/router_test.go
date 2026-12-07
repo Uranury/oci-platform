@@ -10,6 +10,7 @@ import (
 
 	"github.com/Uranury/oci-platform/internal/auth"
 	"github.com/Uranury/oci-platform/internal/handler"
+	"github.com/Uranury/oci-platform/web"
 )
 
 // TestFrontendFiles needs no database: none of these requests reach a handler.
@@ -76,6 +77,32 @@ func TestSecurityHeaders(t *testing.T) {
 		}
 		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 			t.Errorf("GET %s: X-Content-Type-Options %q, want nosniff", path, got)
+		}
+	}
+}
+
+// TestInvalidPathIs404: scanners send overlong-UTF-8 traversal probes
+// ("/..%c0%af..%c0%af"). No file can have a name that isn't valid UTF-8, and
+// the embedded frontend answers such a name with "invalid argument", which
+// http.FileServer turns into a 500 that the request log reports at ERROR.
+// Uses the real embed.FS: fstest.MapFS answers "not found" instead.
+func TestInvalidPathIs404(t *testing.T) {
+	t.Parallel()
+	fsys, _, err := web.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handler.NewRouter(nil, nil, nil, nil, nil, auth.NewJWTIssuer("test-secret-test-secret-test-secret", time.Minute), fsys)
+
+	for _, tt := range []struct{ method, path string }{
+		{"GET", "/..%c0%af..%c0%af..%c0%afetc/passwd"},
+		{"GET", "/%ff"},
+		{"HEAD", "/assets/%c0%af"},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s %s: status %d, want 404", tt.method, tt.path, rec.Code)
 		}
 	}
 }
