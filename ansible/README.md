@@ -222,9 +222,16 @@ ssh mainapp sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-
   `/var/lib/tsis1linux`), started at boot through linger, so neither Podman
   nor the container has root. The image runs as uid 65532, which the account's
   subordinate range (`podman_users`, from 1000000) maps to host uid 1065531.
-  `Network=host`, so the API binds 127.0.0.1:8080 for nginx (`LISTEN_HOST` in
-  the environment file) and its database connections come from the VM's own
-  address, which `pg_hba` and main-db's firewall allow. Read-only root
+  `Network=pasta` (`container_network`): the API has its own network
+  namespace and binds 127.0.0.1:8080 inside it (`LISTEN_HOST` in the
+  environment file); pasta publishes that port on the VM's loopback for nginx.
+  So the API can't be reached any other way, and can't see the VM's loopback
+  services or abstract Unix sockets. Its database connections still leave
+  from the VM's own address, which `pg_hba` and main-db's firewall allow.
+  pasta costs a user-space hop per connection; nginx's access log carries
+  `rt=`/`uct=`/`urt=` timings to watch it. To go back to the VM's own stack,
+  set `container_network: host` and run `--tags deploy` on mainapp (seconds
+  of downtime; `perf/README.md`). Read-only root
   filesystem, no capabilities, `NoNewPrivileges`. Manage it as that user:
   `sudo systemctl --user --machine=tsis1linux@ status tsis1linux` and
   `sudo journalctl _SYSTEMD_USER_UNIT=tsis1linux.service`.

@@ -10,13 +10,15 @@ ContainerName={{ app_name }}
 Image={{ app_image }}:{{ deploy_release_unit_tag }}
 # Pulled by deploy_release before the unit names it; a restart never pulls.
 Pull=never
-# The VM's own network stack: the API binds 127.0.0.1:{{ app_port }} (env file)
-# for nginx, and its connections to the database come from this VM's own
-# address, which pg_hba and the database's firewall rule allow.
+# container_network (group_vars/all/vars.yml). pasta: the container's own
+# namespace; the API binds {{ app_listen_host }}:{{ app_port }} inside it (env file) and
+# pasta publishes that port on the VM's loopback for nginx, splicing the
+# connections into the container's loopback. host: the VM's own stack, the
+# API binds the VM's loopback directly. Either way its connections to the
+# database leave from this VM's own address, which pg_hba and the database's
+# firewall rule allow.
 Network={{ container_network }}
 {% if container_network == 'pasta' %}
-# Lab comparison only: own namespace, port published through pasta. Loopback
-# connections (nginx) are spliced to the container's loopback.
 PublishPort={{ app_listen_host }}:{{ app_port }}:{{ app_port }}
 {% endif %}
 EnvironmentFile={{ app_env_file }}

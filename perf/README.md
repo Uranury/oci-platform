@@ -1,9 +1,11 @@
-# perf: Network=host vs Network=pasta
+# perf: Network=pasta vs Network=host
 
-Measures whether the containers' network mode changes request latency on the
-lab VMs (`ansible/inventory-local`). Production runs `Network=host` without
-`PublishPort` (`container_network: host`, `ansible/inventory/group_vars/all/vars.yml`);
-`pasta` exists only for this comparison.
+Measures whether the API container's network mode changes request latency on
+the lab VMs (`ansible/inventory-local`). The API runs on `Network=pasta`, its
+own network namespace with `127.0.0.1:8080` published (`container_network`,
+`ansible/inventory/group_vars/all/vars.yml`); `host` is the VM's own stack, the
+mode to switch back to if pasta's cost ever shows. PostgreSQL is Ubuntu's
+package on the database VM, the same in both modes.
 
 Both modes use Podman 4.9 from Ubuntu 24.04, as production does. 4.9 supports
 pasta once `passt` is installed (the `podman` role adds it when
@@ -15,13 +17,13 @@ pasta once `passt` is installed (the `podman` role adds it when
 |---|---|---|
 | `healthz` | k6 on the controller → nginx → API, `GET /healthz` | the nginx → API loopback hop (pasta splices it into the container's loopback) |
 | `exercises` | the same plus API → PostgreSQL, `GET /exercises` | adds the API VM → database VM hop (pasta forwards it into the container's namespace) |
-| `pg-query` | pgbench on local-app, `SELECT 1` on one open TLS connection | the database hop alone, as the API's connection pool uses it |
-| `pg-connect` | pgbench, a new connection per `SELECT 1` (`-C`) | connection setup: TCP, TLS, scram |
+| `pg-query` | pgbench on local-app in the API's mode, `SELECT 1` on one open TLS connection | the database hop alone, as the API's connection pool uses it |
+| `pg-connect` | the same, a new connection per `SELECT 1` (`-C`) | connection setup: TCP, TLS, scram |
 
 The k6 tests use a fixed, low arrival rate (`RATE`, default 50/s), so latency
 is measured on an idle system, not at saturation. pgbench runs one client in a
-throwaway `postgres` container with the host's network on local-app, so the
-client side is the same in both modes.
+throwaway `postgres` container on local-app, in the mode being measured, so
+its path to the database is the API's.
 
 Alongside, `sample-cpu.sh` records the CPU time of the processes on the path
 (pasta, postgres, the API, nginx, conmon) and of each VM, and `vmstat 1` runs
@@ -42,9 +44,9 @@ RATE=50 DURATION=60s PG_SECONDS=30 perf/run.sh 5
 
 Each round measures both modes in ABBA order (host, pasta / pasta, host / …),
 so slow drift on the VirtualBox host doesn't favour one of them. Switching runs
-`site.yml --tags podman,postgresql,deploy -e container_network=<mode>` and
-checks the running containers' network mode. The script always ends on
-`Network=host`, also when it fails or is interrupted.
+`site.yml --limit local-app --tags podman,deploy -e container_network=<mode>`
+and checks the API container's network mode. The script always ends on the
+inventory's `container_network`, also when it fails or is interrupted.
 
 A round takes about 2 × (2 × DURATION + 2 × PG_SECONDS + switch time), about
 8 minutes with the defaults.
@@ -78,3 +80,16 @@ with the range across rounds, and the difference pasta − host.
 - Pasta keeps the client's source address for forwarded connections, so
   pg_hba's `hostssl appdb appuser <app IP>/32` still applies: the `exercises`
   and `pg-*` tests only pass if that holds.
+
+## On production
+
+The lab can't stand in for production's hardware and traffic, so production
+logs its own numbers: nginx's access log has `rt=` (the whole request),
+`uct=` (connecting to the API) and `urt=` (the API's response) on every
+proxied request. To compare modes there, note the `urt` of common requests
+(`GET /exercises`, `GET /workouts`) for a few days on pasta, then decide.
+Switching is in place and takes seconds of downtime: set `container_network:
+host` in `ansible/inventory/group_vars/all/vars.yml` and run
+`site.yml --limit mainapp --tags deploy` (the unit is rewritten and the
+container restarted); `verify` then expects the API, not pasta, on the port.
+
