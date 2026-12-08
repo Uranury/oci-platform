@@ -9,8 +9,8 @@
   import Notice from "../ui/Notice.svelte";
   import OverMark from "../ui/OverMark.svelte";
   import Stepper from "../ui/Stepper.svelte";
+  import Route, { type Line, type Stop } from "./Route.svelte";
 
-  type Stop = "done" | "active" | "todo";
 
   let {
     exerciseId,
@@ -43,8 +43,8 @@
     unavailable?: boolean; // archived since: sets show, nothing new is logged
     active: boolean;
     stop: Stop; // this exercise's mark on the route
-    lineIn: "red" | "plan" | null; // the route segment arriving here
-    lineOut: "red" | "plan" | null; // and leaving
+    lineIn: Line; // the route segment arriving here
+    lineOut: Line; // and leaving
     freshSetId?: string | null;
     onactivate: () => void;
     onlog: (body: SetBody) => Promise<void>;
@@ -136,11 +136,7 @@
 </script>
 
 <div class="item" class:active>
-  <span class="route" aria-hidden="true">
-    {#if lineIn}<i class="seg in {lineIn}"></i>{/if}
-    {#if lineOut}<i class="seg out {lineOut}"></i>{/if}
-    <i class="stop {stop}"></i>
-  </span>
+  <Route {stop} {lineIn} {lineOut} />
 
   <section class="card" aria-labelledby="ex-{code}">
     <div class="headrow">
@@ -261,54 +257,6 @@
     padding-left: 26px;
     margin-bottom: 10px;
   }
-  .route {
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: -10px;
-    width: 18px;
-  }
-  .seg {
-    position: absolute;
-    left: 8px;
-    width: 2px;
-  }
-  .seg.in {
-    top: 0;
-    height: 25px;
-  }
-  .seg.out {
-    top: 25px;
-    bottom: 0;
-  }
-  .seg.red {
-    background: var(--red);
-  }
-  .seg.plan {
-    width: 0;
-    border-left: 1.5px dashed var(--ink-2);
-  }
-  .stop {
-    position: absolute;
-    left: 3px;
-    top: 19px;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    box-sizing: border-box;
-  }
-  .stop.done {
-    background: var(--red);
-  }
-  .stop.active {
-    background: var(--paper);
-    border: 3px solid var(--red);
-  }
-  .stop.todo {
-    background: var(--paper);
-    border: 1.5px solid var(--ink-2);
-  }
-
   .card {
     border: var(--line);
     border-radius: var(--r);
