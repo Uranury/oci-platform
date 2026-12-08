@@ -80,7 +80,7 @@
       - verify_pg_settings.query_result[0].major | int == pg_version | int
       - verify_pg_settings.query_result[0].listen == pg_listen_addresses
       - verify_pg_settings.query_result[0].ssl == 'on'
-    success_msg: "{{ verify_pg_settings.query_result[0] }}"
+    success_msg: "{{ verify_pg_settings.query_result[0] | to_json }}"
     fail_msg: "want PostgreSQL {{ pg_version }}, '{{ pg_listen_addresses }}', ssl on; got {{ verify_pg_settings.query_result[0] }}"
 
 # The setting above is what was asked for; this is what is bound (a missing
