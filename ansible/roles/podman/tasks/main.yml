@@ -6,14 +6,14 @@
 - name: Check the container network mode
   ansible.builtin.assert:
     that: container_network in ['host', 'pasta']
-    fail_msg: "container_network is '{{ container_network }}': host (production) or pasta (lab comparison only)"
+    fail_msg: "container_network is '{{ container_network }}': pasta (the default) or host"
     quiet: true
 
 - name: Install Podman
   ansible.builtin.apt:
     name: "{{ ['podman', 'uidmap'] + (['passt'] if container_network == 'pasta' else []) }}"
     # podman pulls in crun, conmon, netavark; uidmap brings newuidmap/newgidmap
-    # for the subordinate ids; passt provides pasta (lab comparison only).
+    # for the subordinate ids; passt provides pasta (container_network).
     state: present
 
 - name: Read the local users

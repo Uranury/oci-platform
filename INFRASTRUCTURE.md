@@ -11,7 +11,7 @@ in GitHub.
 | **Cloud** | Oracle Cloud Infrastructure, Always Free tier |
 | **Provisioning** | OpenTofu (`infra/staging/`) |
 | **Configuration** | Ansible (`ansible/site.yml`, inventory `ansible/inventory-staging/`) |
-| **Runtime** | The API as a rootless Podman container; PostgreSQL 16 from Ubuntu's package |
+| **Runtime** | The API as a rootless Podman container in its own network namespace (pasta); PostgreSQL 16 from Ubuntu's package |
 | **Rebuild** | `infra/staging/rebuild.sh`, or the *Staging: rebuild from scratch* workflow |
 | **Last full rebuild** | 2026-12-05, 36 min 49 s, `tofu plan` clean afterwards |
 
