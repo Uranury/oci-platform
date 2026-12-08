@@ -1,6 +1,13 @@
 # {{ ansible_managed }}
+# The combined format plus timings: the whole request, and the API's part of
+# it (connect, response). This is where a slower container network (pasta,
+# container_network) or a slow query would show.
+log_format {{ app_name }}_timed '$remote_addr - $remote_user [$time_local] "$request" '
+                    '$status $body_bytes_sent "$http_referer" "$http_user_agent" '
+                    'rt=$request_time uct=$upstream_connect_time urt=$upstream_response_time';
 {% macro proxy() %}
     location / {
+        access_log /var/log/nginx/access.log {{ app_name }}_timed;
         proxy_pass http://{{ app_listen_host }}:{{ app_port }};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

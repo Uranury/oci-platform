@@ -178,6 +178,21 @@
       - verify_ss.stdout_lines | select('search', '(\*|0\.0\.0\.0|\[::\]):' ~ app_port ~ '\s') | list | length == 0
     quiet: true
 
+# Under pasta the API listens in its own namespace: the VM's 127.0.0.1:8080 is
+# pasta's (pasta, or pasta.avx2 on x86_64), forwarding into it. With host
+# networking it is the API's own (the image's binary is /app).
+- name: "API: read who listens on its port"
+  ansible.builtin.command: ss -Htlnp sport = :{{ app_port }}
+  register: verify_app_listener
+  changed_when: false
+
+- name: "API: the port belongs to pasta (own namespace) or, with host networking, to the API"
+  ansible.builtin.assert:
+    that: >-
+      ('users:(("' ~ ('pasta' if container_network == 'pasta' else 'app"')) in verify_app_listener.stdout
+    success_msg: "{{ verify_app_listener.stdout | regex_search('users:.*') }}"
+    fail_msg: "got '{{ verify_app_listener.stdout }}'"
+
 # SIS #1 check: the API machine reaches the database over TLS 1.3.
 - name: "Database: connect from mainapp as the app role with sslmode=require"
   ansible.builtin.command: >-
