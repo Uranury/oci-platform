@@ -6,10 +6,17 @@
     cache_valid_time: 3600
   when: apt_online | bool
 
+# Retried: while Ubuntu publishes an update, a mirror can list a package in
+# its index before the file is there (a 404 for a just-released glibc broke a
+# staging rebuild on 2026-12-08; the file was there two minutes later).
 - name: Upgrade installed packages
   ansible.builtin.apt:
     upgrade: safe
   when: apt_online | bool and base_upgrade | bool
+  register: base_upgrade_result
+  retries: 3
+  delay: 60
+  until: base_upgrade_result is succeeded
 
 - name: Set the hostname
   ansible.builtin.hostname:
@@ -30,6 +37,10 @@
       - iptables       # the firewall role flushes the image's iptables rules;
                        # minimized Ubuntu (the lab) ships without it
     state: present
+  register: base_packages_result
+  retries: 3
+  delay: 60
+  until: base_packages_result is succeeded
 
 # SIS #3: rpcbind listened on port 111 on all interfaces; nothing uses NFS.
 - name: Purge rpcbind and nfs-common
