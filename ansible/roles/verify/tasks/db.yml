@@ -4,17 +4,6 @@
     that: deploy_user not in ansible_facts.getent_passwd
     quiet: true
 
-- name: "Accounts: the database service account has a nologin shell"
-  ansible.builtin.assert:
-    that: ansible_facts.getent_passwd[pg_user][5] is search('nologin$')
-    quiet: true
-
-- name: "Services: no native PostgreSQL is installed"
-  ansible.builtin.stat:
-    path: /usr/lib/systemd/system/postgresql.service
-  register: verify_native_pg
-  failed_when: verify_native_pg.stat.exists
-
 - name: "Files: access as each account"
   ansible.builtin.shell: |
     test -e {{ item.path }} || exit 2
@@ -24,11 +13,12 @@
   failed_when: verify_access.rc == 2 or ((verify_access.rc == 0) != item.allowed)
   loop:
     - { user: "{{ auditor_user }}", op: r, path: "{{ pg_conf_dir }}/pg_hba.conf", allowed: true }
-    - { user: "{{ auditor_user }}", op: r, path: "{{ pg_conf_dir }}/server.key", allowed: false }
     - { user: "{{ auditor_user }}", op: w, path: "{{ pg_conf_dir }}/pg_hba.conf", allowed: false }
+    - { user: "{{ auditor_user }}", op: r, path: "/etc/ssl/private/ssl-cert-snakeoil.key", allowed: false }
     - { user: "{{ auditor_user }}", op: r, path: "/etc/sudoers.d/10-admins", allowed: true }
+    - { user: "{{ auditor_user }}", op: r, path: "/var/log/postgresql/postgresql-{{ pg_version }}-main.log", allowed: true }
     - { user: "{{ auditor_user }}", op: r, path: "{{ backup_dir }}", allowed: false }
-    - { user: "{{ auditor_user }}", op: r, path: "{{ pg_home }}", allowed: false }
+    - { user: "{{ auditor_user }}", op: r, path: "/var/lib/postgresql/{{ pg_version }}/main", allowed: false }
   loop_control:
     label: "{{ item.user }} {{ 'can' if item.allowed else 'can NOT' }} {{ 'read' if item.op == 'r' else 'write' }} {{ item.path }}"
 
@@ -37,10 +27,8 @@
     path: "{{ item.path }}"
   register: verify_stat
   loop:
-    - { path: "{{ backup_dir }}", mode: "0700", owner: "{{ pg_user }}", group: "{{ pg_user }}" }
-    - { path: "{{ pg_home }}", mode: "0750", owner: "{{ pg_user }}", group: "{{ pg_user }}" }
-    - { path: "{{ pg_conf_dir }}/server.key", mode: "0640", owner: "{{ pg_user }}" }
-    - { path: "{{ pg_quadlet_dir }}/{{ pg_container }}.container", mode: "0600", owner: "{{ pg_user }}", group: "{{ pg_user }}" }
+    - { path: "{{ backup_dir }}", mode: "0700", owner: postgres, group: postgres }
+    - { path: "{{ pg_conf_dir }}/pg_hba.conf", mode: "0640", owner: postgres, group: postgres }
   loop_control:
     label: "{{ item.path }}"
 
@@ -50,12 +38,12 @@
       - item.stat.exists
       - item.stat.mode == item.item.mode
       - item.stat.pw_name == item.item.owner
-      - item.item.group is not defined or item.stat.gr_name == item.item.group
-    fail_msg: "{{ item.item.path }}: want {{ item.item.mode }} {{ item.item.owner }}:{{ item.item.group | default('*') }}"
+      - item.stat.gr_name == item.item.group
+    fail_msg: "{{ item.item.path }}: want {{ item.item.mode }} {{ item.item.owner }}:{{ item.item.group }}"
     quiet: true
   loop: "{{ verify_stat.results }}"
   loop_control:
-    label: "{{ item.item.path }} {{ item.item.mode }} {{ item.item.owner }}:{{ item.item.group | default('*') }}"
+    label: "{{ item.item.path }} {{ item.item.mode }} {{ item.item.owner }}:{{ item.item.group }}"
 
 - name: "Files: backup script"
   ansible.builtin.stat:
@@ -67,96 +55,33 @@
     that: verify_backup_script.stat.executable
     quiet: true
 
-- name: "Services: cron is enabled at boot and running"
-  ansible.builtin.command: systemctl {{ item }} cron  # noqa: command-instead-of-module
+- name: "Services: enabled at boot and running"
+  ansible.builtin.command: systemctl {{ item[1] }} {{ item[0] }}  # noqa: command-instead-of-module
   changed_when: false
-  loop: [is-enabled, is-active]
+  # postgresql@16-main is started by postgresql.service, so only is-active.
+  loop: "{{ ['postgresql', 'cron'] | product(['is-enabled', 'is-active']) | list + [['postgresql@' ~ pg_version ~ '-main', 'is-active']] }}"
+  loop_control:
+    label: "{{ item[0] }} {{ item[1] }}"
 
-# PostgreSQL: a rootless container, user unit of pg_user (Quadlet).
-- name: Container checks
+- name: "Database: read the server version, listen_addresses and ssl"
+  community.postgresql.postgresql_query:
+    login_db: postgres
+    query: >-
+      SELECT current_setting('server_version_num')::int / 10000 AS major,
+             current_setting('listen_addresses') AS listen, current_setting('ssl') AS ssl
   become: true
-  become_user: "{{ pg_user }}"
-  environment:
-    XDG_RUNTIME_DIR: /run/user/{{ ansible_facts.getent_passwd[pg_user][1] }}
-  block:
-    - name: "Container: the database's user manager runs at boot (linger)"
-      ansible.builtin.stat:
-        path: /var/lib/systemd/linger/{{ pg_user }}
-      register: verify_pg_linger
-      failed_when: not verify_pg_linger.stat.exists
+  become_user: postgres
+  register: verify_pg_settings
 
-    - name: "Container: the database unit is running and starts at boot"
-      ansible.builtin.command: systemctl --user show {{ pg_container }}.service -p ActiveState -p WantedBy  # noqa: command-instead-of-module
-      register: verify_pg_unit
-      changed_when: false
-      failed_when: >-
-        'ActiveState=active' not in verify_pg_unit.stdout_lines
-        or verify_pg_unit.stdout is not search('WantedBy=.*default\.target')
-
-    - name: "Container: inspect the running container"
-      ansible.builtin.command: >-
-        podman inspect {{ pg_container }} --format
-        '{{ '{{.ImageName}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.NetworkMode}}' }}'
-      register: verify_pg_container
-      changed_when: false
-
-    - name: "Container: runs the pinned image, read-only, expected network"
-      ansible.builtin.assert:
-        that:
-          - pg_image is not search(':latest$')
-          - verify_pg_container.stdout == pg_image ~ ' true ' ~ container_network
-        success_msg: "{{ verify_pg_container.stdout }}"
-        fail_msg: "want '{{ pg_image }} true {{ container_network }}', got '{{ verify_pg_container.stdout }}'"
-
-    - name: "Container: read the server process's host uid"
-      ansible.builtin.command: podman top {{ pg_container }} huser hgroup
-      register: verify_pg_huser
-      changed_when: false
-
-    - name: "Database: read listen_addresses and ssl"
-      ansible.builtin.command: >-
-        podman exec -u postgres {{ pg_container }} psql -AtF ' '
-        -c "SELECT current_setting('listen_addresses'), current_setting('ssl')"
-      register: verify_pg_settings
-      changed_when: false
-
-    # SIS #1 restore test: dump, restore into a scratch database, list, drop.
-    - name: "Backup: run the backup and restore it into a scratch database"
-      ansible.builtin.shell: |
-        set -euo pipefail
-        pg() { podman exec -i -u postgres {{ pg_container }} "$@"; }
-        /usr/local/bin/{{ app_name }}-backup.sh
-        dump=$(find {{ backup_dir }} -name '{{ db_name }}-*.dump' -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2)
-        pg dropdb --if-exists {{ verify_restore_db }}
-        pg createdb {{ verify_restore_db }}
-        pg pg_restore --no-owner --exit-on-error --dbname={{ verify_restore_db }} < "$dump"
-        tables="SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1"
-        # The live tables first, then (after a marker) those of the restored copy.
-        pg psql -d {{ db_name }} -Atc "$tables"
-        echo '--restored--'
-        pg psql -d {{ verify_restore_db }} -Atc "$tables"
-        pg dropdb {{ verify_restore_db }}
-      args:
-        executable: /bin/bash
-      register: verify_restore
-      changed_when: false
-
-- name: "Container: the server runs as a subordinate uid, not as its account or root"
-  vars:
-    verify_pg_uid: "{{ verify_pg_huser.stdout_lines[-1].split()[0] }}"
-    verify_pg_subid_start: "{{ (podman_users | selectattr('name', 'equalto', pg_user) | first).subid_start }}"
+# pg_version is also the major of mainapp's off-site pg_dump (pg_image).
+- name: "Database: the expected major version, listening on localhost and the private address, TLS on"
   ansible.builtin.assert:
     that:
-      - verify_pg_uid | int >= verify_pg_subid_start | int
-      - verify_pg_uid | int < verify_pg_subid_start | int + 65536
-    success_msg: "host uid {{ verify_pg_uid }}"
-    fail_msg: "host uid {{ verify_pg_uid }}, want one in {{ verify_pg_subid_start }}+65536"
-
-- name: "Database: listens on localhost and the private address, TLS on"
-  ansible.builtin.assert:
-    that: verify_pg_settings.stdout == pg_listen_addresses ~ ' on'
-    success_msg: "{{ verify_pg_settings.stdout }}"
-    fail_msg: "got '{{ verify_pg_settings.stdout }}'"
+      - verify_pg_settings.query_result[0].major | int == pg_version | int
+      - verify_pg_settings.query_result[0].listen == pg_listen_addresses
+      - verify_pg_settings.query_result[0].ssl == 'on'
+    success_msg: "{{ verify_pg_settings.query_result[0] }}"
+    fail_msg: "want PostgreSQL {{ pg_version }}, '{{ pg_listen_addresses }}', ssl on; got {{ verify_pg_settings.query_result[0] }}"
 
 # The setting above is what was asked for; this is what is bound (a missing
 # address at start only gives a warning).
@@ -178,13 +103,27 @@
   changed_when: false
   failed_when: verify_hba_hosts.stdout != '1'
 
-- name: "Logs: the auditor can read PostgreSQL's journal"
-  ansible.builtin.command: >-
-    runuser -u {{ auditor_user }} -- journalctl -q --no-pager -n 1
-    _SYSTEMD_USER_UNIT={{ pg_container }}.service
-  register: verify_pg_journal
+# SIS #1 restore test: dump, restore into a scratch database, list, drop.
+- name: "Backup: run the backup and restore it into a scratch database"
+  ansible.builtin.shell: |
+    set -euo pipefail
+    /usr/local/bin/{{ app_name }}-backup.sh
+    dump=$(find {{ backup_dir }} -name '{{ db_name }}-*.dump' -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2)
+    dropdb --if-exists {{ verify_restore_db }}
+    createdb {{ verify_restore_db }}
+    pg_restore --no-owner --exit-on-error --dbname={{ verify_restore_db }} "$dump"
+    tables="SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1"
+    # The live tables first, then (after a marker) those of the restored copy.
+    psql -d {{ db_name }} -Atc "$tables"
+    echo '--restored--'
+    psql -d {{ verify_restore_db }} -Atc "$tables"
+    dropdb {{ verify_restore_db }}
+  args:
+    executable: /bin/bash
+  become: true
+  become_user: postgres
+  register: verify_restore
   changed_when: false
-  failed_when: verify_pg_journal.rc != 0 or verify_pg_journal.stdout | length == 0
 
 # The copy must match the live database. The application tables are required
 # only once the database has any: on a rebuild, main-db is checked while

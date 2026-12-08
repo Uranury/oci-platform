@@ -8,7 +8,7 @@
 #
 # Both tools run as rootless containers of offsite_backup_user (users and
 # podman roles), from a timer of that account's user manager: pg_dump from
-# pg_image, the same image main-db runs, and the OCI CLI from oci_cli_image.
+# pg_image (main-db's major version), and the OCI CLI from oci_cli_image.
 # Nothing PostgreSQL or Python is installed on the host for it.
 - name: Check that the bucket is configured
   ansible.builtin.assert:

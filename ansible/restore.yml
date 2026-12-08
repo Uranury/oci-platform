@@ -81,19 +81,11 @@
     restore_local_file: "{{ playbook_dir }}/.build/restore/{{ restore_object | basename }}"
     restore_is_real: "{{ restore_target == db_name }}"
   tasks:
-    - name: Read the local users
-      ansible.builtin.getent:
-        database: passwd
-
-    # PostgreSQL runs in a rootless container (postgresql role): every client
-    # command runs inside it as its postgres user, the dump is fed on stdin.
+    # PostgreSQL is Ubuntu's package (postgresql role): the client tools run
+    # as postgres over the local socket.
     - name: Restore, check, clean up
       become: true
-      become_user: "{{ pg_user }}"
-      environment:
-        XDG_RUNTIME_DIR: /run/user/{{ ansible_facts.getent_passwd[pg_user][1] }}
-      vars:
-        restore_pg: podman exec -i -u postgres {{ pg_container }}
+      become_user: postgres
       block:
         - name: Make a temporary file for the dump
           ansible.builtin.tempfile:
@@ -106,15 +98,15 @@
           ansible.builtin.copy:
             src: "{{ restore_local_file }}"
             dest: "{{ restore_db_tmp.path }}"
-            owner: "{{ pg_user }}"
-            group: "{{ pg_user }}"
+            owner: postgres
+            group: postgres
             mode: "0600"
           become: true
           become_user: root
 
         - name: "Real restore: check that the app database is empty"
           ansible.builtin.command: >-
-            {{ restore_pg }} psql -d {{ db_name }} -Atc
+            psql -d {{ db_name }} -Atc
             "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"
           register: restore_existing
           changed_when: false
@@ -127,12 +119,12 @@
           ansible.builtin.shell: |
             set -euo pipefail
             {% if not restore_is_real | bool %}
-            {{ restore_pg }} dropdb --if-exists {{ restore_target }}
-            {{ restore_pg }} createdb {{ restore_target }}
+            dropdb --if-exists {{ restore_target }}
+            createdb {{ restore_target }}
             {% endif %}
-            {{ restore_pg }} pg_restore --exit-on-error --no-owner \
+            pg_restore --exit-on-error --no-owner \
               {{ '--role=' ~ db_user if restore_is_real | bool else '' }} \
-              --dbname={{ restore_target }} < {{ restore_db_tmp.path }}
+              --dbname={{ restore_target }} {{ restore_db_tmp.path }}
           args:
             executable: /bin/bash
           changed_when: true
@@ -141,7 +133,7 @@
           ansible.builtin.shell: |
             set -euo pipefail
             for db in {{ restore_target }} {{ db_name }}; do
-              {{ restore_pg }} psql -d "$db" -Atc "
+              psql -d "$db" -Atc "
                 SELECT string_agg(format('%s=%s', t, (xpath('/row/n/text()',
                          query_to_xml(format('SELECT count(*) AS n FROM public.%I', t), false, true, '')))[1]), ' ' ORDER BY t)
                 FROM unnest(ARRAY(SELECT tablename::text FROM pg_tables WHERE schemaname = 'public')) AS t;
@@ -173,7 +165,7 @@
 
       always:
         - name: Drop the scratch database
-          ansible.builtin.command: "{{ restore_pg }} dropdb --if-exists {{ restore_target }}"
+          ansible.builtin.command: dropdb --if-exists {{ restore_target }}
           changed_when: false
           when: not restore_is_real | bool
 

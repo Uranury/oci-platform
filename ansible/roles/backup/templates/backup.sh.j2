@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # {{ ansible_managed }}
-# Nightly dump of {{ db_name }}, run by cron as {{ pg_user }}: pg_dump inside the
-# container, streamed to a file on the host. Keeps {{ backup_keep_days }} days.
+# Nightly dump of {{ db_name }}, run by cron as postgres over the local socket.
+# Written to a .part file first, so a failed dump never looks like a good one.
+# Keeps {{ backup_keep_days }} days.
 set -euo pipefail
 umask 077
-export XDG_RUNTIME_DIR=/run/user/$(id -u)
 DIR={{ backup_dir }}
 out="$DIR/{{ db_name }}-$(date +%F).dump"
-podman exec -u postgres {{ pg_container }} pg_dump --format=custom {{ db_name }} > "$out.part"
+pg_dump --format=custom --file="$out.part" {{ db_name }}
 mv "$out.part" "$out"
 find "$DIR" -name '{{ db_name }}-*.dump' -mtime +{{ backup_keep_days }} -delete

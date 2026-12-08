@@ -94,8 +94,8 @@ resource "oci_core_instance" "vm" {
   }
 }
 
-# staging-db's temporary public IP (db_public_ip). Only for egress: apt and
-# the PostgreSQL image pull. Ansible still reaches it through staging-app.
+# staging-db's temporary public IP (db_public_ip). Only for egress: apt.
+# Ansible still reaches it through staging-app.
 data "oci_core_vnic_attachments" "db" {
   compartment_id = local.compartment_id
   instance_id    = oci_core_instance.vm["db"].id

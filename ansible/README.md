@@ -40,8 +40,8 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 | `postgresql` | db | SIS #1 report 3.5 (manual) |
 | `backup` | db | `setup-fs.sh db` |
 | `nginx` | app | manual install + site from `setup-fs.sh app` (`nginx -t` before reload); HTTPS with a Let's Encrypt certificate (certbot) |
-| `native_guard` | app | new: refuses a host that still runs the native API (runs first; the Podman roles are for fresh VMs) |
-| `podman` | all | new: Podman, subordinate uid/gid ranges, linger and the Quadlet directory for `podman_users` |
+| `native_guard` | app | new: refuses a mainapp that still has the native API (runs first; `migrate-native.yml` moves it aside) |
+| `podman` | app | new: Podman, subordinate uid/gid ranges, linger and the Quadlet directory for `podman_users` |
 | `app` | app | `setup-fs.sh app`: the environment file (0640 `root:tsis1linux`, read by Podman) |
 | `offsite_backup` | app | new: nightly `pg_dump` to OCI Object Storage (`infra/`): two rootless containers (`pg_image`, `oci_cli_image`) from a user timer of `tsis1linux-backup` |
 | `imds_guard` | app | new: nftables output rule, only listed users may reach the metadata service (`nft -c` first) |
@@ -236,16 +236,25 @@ ssh mainapp sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-
   (`Pull=never`). The last `deploy_release_keep` tags stay pulled for a quick
   rollback; older ones are removed. The deploy bot may only run
   `systemctl --user --machine=tsis1linux@ restart tsis1linux.service`.
-- **Fresh VMs only.** `native_guard` stops the app play on a host that still
-  has the native API (`/etc/systemd/system/tsis1linux.service` or
-  `/opt/tsis1linux/current`): two APIs would fight for port 8080. Rebuild the
-  VM (dump, recreate, restore) instead of converting it. Today's mainapp is
-  still native, so until the rebuild, run Ansible against production from the
-  last commit before the Podman roles (`83782e3`), e.g. in a worktree.
+- **PostgreSQL is Ubuntu's package.** `postgresql-16` on main-db, so security
+  updates arrive with unattended-upgrades and nothing on that side is
+  deployed. The role sets `listen_addresses`, keeps TLS on (the package's
+  snakeoil certificate: `sslmode=require` needs TLS, not a trusted issuer) and
+  replaces `pg_hba.conf` with three rules: `postgres` by peer and the app role
+  on the local socket, and the app role from mainapp only, over TLS only.
+  The nightly local dump is a cron job of `postgres`.
+- **The native API.** `native_guard` stops the app play on a mainapp that
+  still has the native API (`/etc/systemd/system/tsis1linux.service` or
+  `/opt/tsis1linux/current`): two APIs would fight for port 8080. Today's
+  mainapp is still native: until `migrate-native.yml` has moved it aside, run
+  the app play against production from the last commit before the Podman
+  roles (`83782e3`), e.g. in a worktree. main-db already matches this
+  playbook's db play; run that with `--check --diff` first (it replaces the
+  package's `pg_hba.conf` with the three rules above).
 - **Off-site backups.** main-db has no public IP, and this tenancy allows no
   service or NAT gateway, so it can't reach Object Storage. mainapp makes the
-  off-site copy instead: `pg_dump` (from `pg_image`, the image main-db runs,
-  so main-db's `pg_restore` can read it) over its own database connection,
+  off-site copy instead: `pg_dump` (from `pg_image`, the same major version
+  as main-db's PostgreSQL, so main-db's `pg_restore` can read it) over its own database connection,
   checked with `pg_restore --list`, uploaded with Oracle's OCI CLI image
   (`oci_cli_image`, pinned by digest) as the VM itself (instance principal: the
   `overlift-app` dynamic group matches the tag `overlift.role = app`; no key

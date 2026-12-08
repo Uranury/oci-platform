@@ -1,30 +1,25 @@
 ---
-# The Podman roles are for freshly built VMs only (step 6 rebuilds both and
-# moves the data by dump + restore). A host that still runs the native setup,
-# as today's servers do, would end up with two services fighting for a port
-# (the native API vs the container on 8080, Ubuntu's postgresql vs the
-# container on 5432), so stop before touching anything. Rebuild the VM
-# instead of converting it.
-- name: Look for the native API or PostgreSQL
+# master's app roles run the API as a rootless Podman container. A mainapp
+# that still has the native API (a systemd unit and a release under /opt)
+# would end up with two servers on 127.0.0.1:8080, so stop before touching
+# anything: migrate-native.yml moves the native API aside first. PostgreSQL
+# is Ubuntu's own package on main-db, so there is nothing to check there.
+- name: Look for the native API
   ansible.builtin.stat:
     path: "{{ item }}"
   register: native_guard_paths
-  loop: "{{ (native_guard_app if 'app' in group_names else []) + (native_guard_db if 'db' in group_names else []) }}"
-  vars:
-    native_guard_app:
-      - /etc/systemd/system/{{ app_name }}.service
-      - /opt/{{ app_name }}/current
-    native_guard_db:
-      - /usr/lib/systemd/system/postgresql.service
-      - /etc/postgresql
+  loop:
+    - /etc/systemd/system/{{ app_name }}.service
+    - /opt/{{ app_name }}/current
+  when: "'app' in group_names"
 
-- name: Refuse a host that still has the native setup
+- name: Refuse a host that still has the native API
   ansible.builtin.assert:
     that: native_guard_found | length == 0
     fail_msg: >-
-      {{ inventory_hostname }} still has the native setup ({{ native_guard_found | join(', ') }}).
-      These roles run the API and PostgreSQL as Podman containers and are meant for a fresh VM:
-      rebuild it (dump, recreate, restore) instead of converting it in place.
+      {{ inventory_hostname }} still has the native API ({{ native_guard_found | join(', ') }}).
+      These roles run it as a Podman container: move the native one aside with migrate-native.yml first.
     quiet: true
   vars:
-    native_guard_found: "{{ native_guard_paths.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+    native_guard_found: "{{ native_guard_paths.results | selectattr('stat', 'defined') | selectattr('stat.exists') | map(attribute='item') | list }}"
+  when: "'app' in group_names"

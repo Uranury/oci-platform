@@ -19,9 +19,9 @@ app_port: 8080
 app_listen_host: 127.0.0.1
 app_env_file: /etc/{{ app_name }}/{{ app_name }}.env
 
-# Network mode of the containers (API and PostgreSQL). host: the VM's own
-# network stack, no port publishing; every layer (NSG, nftables, pg_hba) sees
-# real addresses. This is the setting for production. pasta exists only for
+# Network mode of the containers (the API and the off-site backup's). host:
+# the VM's own network stack, no port publishing; every layer (NSG, nftables,
+# pg_hba) sees real addresses. This is the setting for production. pasta exists only for
 # the lab's latency comparison (perf/README.md): each container gets its own
 # network namespace and its ports are published through pasta.
 container_network: host
@@ -31,14 +31,15 @@ container_network: host
 app_private_ip: 10.0.0.70
 db_private_ip: 10.0.0.113
 
-# Database. PostgreSQL runs on main-db as a rootless Podman container
-# (postgresql role). mainapp's off-site backup runs pg_dump from the same
-# image, so the dump tool always matches the server.
+# Database. PostgreSQL is Ubuntu's package on main-db (postgresql role, major
+# version pg_version). mainapp's off-site backup runs pg_dump from pg_image,
+# the same major version, so the dump tool matches the server.
 db_name: appdb
 db_user: appuser
 pg_version: 16
-# The official image (Debian bookworm: glibc collations like Ubuntu's own
-# package, which matters for a restore). Pin the minor, never latest.
+# The official image, for pg_dump only (Debian bookworm: glibc collations
+# like Ubuntu's package, which matters for a restore). Pin the minor, never
+# latest; keep the major equal to pg_version.
 pg_image: docker.io/library/postgres:{{ pg_version }}.16-bookworm
 
 # Secrets come from the vault (group_vars/all/vault.yml)

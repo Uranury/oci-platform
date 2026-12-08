@@ -86,6 +86,6 @@ variable "db_private_ip" {
 
 variable "db_public_ip" {
   type        = bool
-  description = "Attach a temporary public IP to staging-db, for apt and the image pull (Ansible's -e apt_online=true). Apply again with false afterwards"
+  description = "Attach a temporary public IP to staging-db, for apt (Ansible's -e apt_online=true). Apply again with false afterwards"
   default     = false
 }
