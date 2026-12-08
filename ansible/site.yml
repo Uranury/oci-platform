@@ -10,12 +10,12 @@
 #   - main-db first, so PostgreSQL is ready when the API runs its migrations;
 #   - users -> sudoers -> ... -> acl last (a rewritten file loses its ACL);
 #   - ssh hardening only after the admin key works; firewall after ssh;
-#   - native_guard first: the roles run the API, PostgreSQL and the off-site
-#     backup in Podman and refuse a host that still has the native API or
-#     postgresql package (they are for fresh VMs);
-#   - users -> podman (subids, linger) -> postgresql on main-db, and
-#     users -> podman -> app -> deploy_release -> offsite_backup on mainapp
-#     (users creates the backup account; imds_guard, which allows it, after);
+#   - native_guard first: the roles run the API and the off-site backup in
+#     Podman and refuse a mainapp that still has the native API
+#     (migrate-native.yml moves it aside); PostgreSQL is Ubuntu's package;
+#   - users -> podman -> app -> deploy_release -> offsite_backup on mainapp
+#     (users creates the service accounts, podman gives them subids and
+#     linger; imds_guard, which allows the backup account, after);
 #   - app before deploy_release; the bootstrap login is removed only from a
 #     session that is already logged in as the admin; verify last.
 
@@ -23,14 +23,12 @@
   hosts: db
   become: true
   roles:
-    - { role: native_guard, tags: [always] }
     - { role: base, tags: [base] }
     - { role: swap, tags: [swap] }
     - { role: users, tags: [users] }
     - { role: sudoers, tags: [sudoers] }
     - { role: ssh, tags: [ssh] }
     - { role: firewall, tags: [firewall] }
-    - { role: podman, tags: [podman] }
     - { role: postgresql, tags: [postgresql] }
     - { role: backup, tags: [backup] }
     - { role: acl, tags: [acl] }
@@ -72,8 +70,13 @@
   vars:
     connect_user: "{{ admin_user }}"
     jump_user: "{{ admin_user }}"
+  # Not in --check: its read-only commands (sshd -T, ss, psql) are skipped
+  # there, so the assertions would only see empty output. A --check --diff
+  # preview ends cleanly; a real run verifies.
   roles:
-    - { role: verify, tags: [verify] }
+    - role: verify
+      when: not ansible_check_mode
+      tags: [verify]
 
 - name: Smoke tests from the controller
   hosts: localhost
@@ -91,4 +94,5 @@
       ansible.builtin.import_role:
         name: verify
         tasks_from: external.yml
+      when: not ansible_check_mode
       tags: [verify]

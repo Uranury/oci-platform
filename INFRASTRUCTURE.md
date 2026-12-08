@@ -11,7 +11,7 @@ in GitHub.
 | **Cloud** | Oracle Cloud Infrastructure, Always Free tier |
 | **Provisioning** | OpenTofu (`infra/staging/`) |
 | **Configuration** | Ansible (`ansible/site.yml`, inventory `ansible/inventory-staging/`) |
-| **Runtime** | Rootless Podman: the API and PostgreSQL 16 run as containers |
+| **Runtime** | The API as a rootless Podman container; PostgreSQL 16 from Ubuntu's package |
 | **Rebuild** | `infra/staging/rebuild.sh`, or the *Staging: rebuild from scratch* workflow |
 | **Last full rebuild** | 2026-12-05, 36 min 49 s, `tofu plan` clean afterwards |
 
@@ -29,7 +29,7 @@ flowchart LR
       app["overlift-staging-app<br/>10.0.0.80 + ephemeral public IP<br/>nginx · API container"]
     end
     subgraph dbnsg["NSG overlift-staging-db"]
-      db["overlift-staging-db<br/>10.0.0.123 · no public IP<br/>PostgreSQL container"]
+      db["overlift-staging-db<br/>10.0.0.123 · no public IP<br/>PostgreSQL 16"]
     end
   end
 
@@ -51,7 +51,7 @@ nothing.
 | VM | Private IP | Public IP | Runs |
 |---|---|---|---|
 | `overlift-staging-app` | 10.0.0.80 | Ephemeral, new on every rebuild | nginx (plain HTTP), the API container from GHCR |
-| `overlift-staging-db` | 10.0.0.123 | None, except briefly during a build | PostgreSQL 16 container |
+| `overlift-staging-db` | 10.0.0.123 | None, except briefly during a build | PostgreSQL 16 (Ubuntu package) |
 
 Production uses .70 and .113. The staging addresses are fixed too, so the
 Ansible inventory never changes between rebuilds.
@@ -104,7 +104,7 @@ plain Ubuntu, and checks the result. Timings are from the 2026-12-05 run:
 | 3 | `tofu destroy`: VMs, NSGs, public IPs | 0:11 |
 | 4 | `tofu apply -var db_public_ip=true`: staging-db gets temporary outbound access | 1:33 |
 | 5 | Forget the old SSH host keys, wait for SSH and cloud-init | 2:25 |
-| 6 | Ansible on staging-db: hardening, firewall, PostgreSQL in Podman, empty `appdb` | 3:51 |
+| 6 | Ansible on staging-db: hardening, firewall, PostgreSQL, empty `appdb` | 3:51 |
 | 7 | `tofu apply`: the temporary public IP is removed | 15:53 |
 | 8 | Restore production's newest dump into `appdb` | 16:02 |
 | 9 | Ansible on staging-app: nginx, the API container (newest `v*` release tag) | 16:22 |
@@ -118,8 +118,8 @@ that changes nothing shows the configuration is idempotent. A clean
 
 **Why the temporary IP (steps 4 and 7):** the tenancy's limits allow no NAT or
 service gateway, so a VM without a public IP has no way out to the internet.
-staging-db gets one only for as long as it needs apt and the PostgreSQL image
-pull. After that, it is reachable only from inside the VCN.
+staging-db gets one only for as long as it needs apt. After that, it is
+reachable only from inside the VCN.
 
 ### From GitHub
 
@@ -177,6 +177,6 @@ Needs `tofu`, `ansible-playbook`, the `oci` CLI, the admin SSH keys named in
 | Secrets | Ansible vault | Generated per environment, on the operator's machine |
 | Teardown | Protected (`prevent_destroy` on IP, bucket, tags) | `tofu destroy` removes everything it created |
 
-Production still runs the older native (non-container) deployment. Staging
-is where the containerized version runs end to end. Moving production onto
-it is optional and not scheduled.
+Production still runs the older native API. Its database already matches
+this setup (PostgreSQL from Ubuntu's package); the API moves to the container
+in place, without recreating the VM (`ansible/migrate-native.yml`).

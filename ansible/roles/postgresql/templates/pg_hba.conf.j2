@@ -1,9 +1,10 @@
 # {{ ansible_managed }}
-# First match wins. Mounted read-only into the container (hba_file).
+# Replaces the package's pg_hba.conf. First match wins.
 # TYPE   DATABASE         USER             ADDRESS                   METHOD
-# The superuser, inside the container only (podman exec -u postgres).
+# The superuser, on the local socket only (sudo -u postgres; the backup cron).
 local    all              postgres                                   peer
-# The app role over the container's own socket (the role checks its password).
+# The app role over the local socket (the role checks its password).
 local    {{ db_name }}    {{ db_user }}                              scram-sha-256
-# The API, from the application server only, over TLS only.
+# The API and mainapp's off-site pg_dump, from the application server only,
+# over TLS only.
 hostssl  {{ db_name }}    {{ db_user }}    {{ app_private_ip }}/32   scram-sha-256

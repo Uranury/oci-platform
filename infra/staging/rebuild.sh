@@ -27,9 +27,9 @@
 #   1. tofu destroy                     the VMs, their NSGs and public IPs;
 #                                       then wait until OCI has freed their
 #                                       boot volumes (quota)
-#   2. tofu apply, db_public_ip=true    staging-db gets egress for apt and the pull
+#   2. tofu apply, db_public_ip=true    staging-db gets egress for apt
 #   3. forget the old host keys, wait for SSH and cloud-init
-#   4. site.yml on staging-db           PostgreSQL in Podman, appdb empty
+#   4. site.yml on staging-db           PostgreSQL (Ubuntu package), appdb empty
 #   5. tofu apply                       the temporary public IP goes again
 #   6. restore.yml                      production's newest dump into appdb,
 #                                       before the API ever starts (it would
