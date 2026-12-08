@@ -79,4 +79,4 @@ push to `master` is tagged with the next version based on them.
 ## License
 
 By contributing, you agree that your contributions are licensed under the
-project's [MIT License](LICENSE).
+project's license, the [GNU Affero General Public License v3.0 or later](LICENSE).

@@ -120,6 +120,14 @@
         </div>
       {/if}
     </section>
+
+    <!-- AGPL-3.0 §13: whoever runs Overlift offers its users the source. -->
+    <div class="about">
+      <p>Overlift is free software under the AGPL-3.0.</p>
+      <a class="privacy" href="https://github.com/Uranury/oci-platform" target="_blank" rel="noopener noreferrer"
+        >Source code</a
+      >
+    </div>
   </div>
 </dialog>
 
@@ -238,6 +246,14 @@
     font-size: 13px;
     font-weight: 600;
     text-underline-offset: 4px;
+  }
+  .about {
+    margin-top: 28px;
+  }
+  .about p {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 13px;
   }
   .apart :global(.panel) {
     flex: 1;

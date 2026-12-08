@@ -105,4 +105,4 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md). Everyone taking part follows the [Code
 
 ## License
 
-MIT, see [`LICENSE`](LICENSE). The self-hosted fonts in `web/src/assets/fonts/` (League Gothic, Spline Sans Mono) are under the SIL Open Font License 1.1, see [`OFL.txt`](web/src/assets/fonts/OFL.txt).
+Copyright (C) 2026 Alibi Ulanuly. Licensed under the GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later), see [`LICENSE`](LICENSE). If you run a modified version for other people over a network, you must offer them its source (section 13); the app links to its source in the side menu. Releases up to v1.36.4 were published under the MIT License. The self-hosted fonts in `web/src/assets/fonts/` (League Gothic, Spline Sans Mono) are under the SIL Open Font License 1.1, see [`OFL.txt`](web/src/assets/fonts/OFL.txt).
