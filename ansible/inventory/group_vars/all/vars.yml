@@ -19,12 +19,16 @@ app_port: 8080
 app_listen_host: 127.0.0.1
 app_env_file: /etc/{{ app_name }}/{{ app_name }}.env
 
-# Network mode of the containers (the API and the off-site backup's). host:
-# the VM's own network stack, no port publishing; every layer (NSG, nftables,
-# pg_hba) sees real addresses. This is the setting for production. pasta exists only for
-# the lab's latency comparison (perf/README.md): each container gets its own
-# network namespace and its ports are published through pasta.
-container_network: host
+# Network mode of the API's container. pasta: its own network namespace, so
+# it can only be reached through its one published port (127.0.0.1:8080, for
+# nginx) and can't see the host's loopback services or abstract Unix sockets.
+# Outgoing connections still leave from the VM's own address, so pg_hba and
+# main-db's firewall rule match as before. The cost is a user-space hop per
+# connection (tens of microseconds; perf/README.md). host: the VM's network
+# stack, no namespace; switch back to it (and run --tags deploy on mainapp)
+# if nginx's upstream times show pasta's cost. The off-site backup's
+# containers always use host (the private address and the metadata service).
+container_network: pasta
 
 # Network: private IPs of the two VMs (were hard-coded in setup-firewall.sh
 # and setup-fs.sh)
