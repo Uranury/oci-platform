@@ -24,7 +24,9 @@
 #
 # The order, and why (see also inventory-staging/hosts.yml):
 #   0. tofu init, Ansible collections   a fresh checkout needs both
-#   1. tofu destroy                     the VMs, their NSGs and public IPs
+#   1. tofu destroy                     the VMs, their NSGs and public IPs;
+#                                       then wait until OCI has freed their
+#                                       boot volumes (quota)
 #   2. tofu apply, db_public_ip=true    staging-db gets egress for apt
 #   3. forget the old host keys, wait for SSH and cloud-init
 #   4. site.yml on staging-db           PostgreSQL (Ubuntu package), appdb empty
@@ -195,9 +197,28 @@ fi
 
 # Remembered before the destroy, to drop its host key afterwards.
 old_app_ip=$(tf output -raw app_public_ip 2>/dev/null || true)
+compartment=$(tf output -raw compartment_id 2>/dev/null || true)
 
 step "tofu destroy"
 tf destroy -auto-approve -input=false
+
+# tofu destroy returns while OCI is still terminating the VMs' boot volumes,
+# and until they are gone they count toward the tenancy's boot volume quota
+# (200 GB free: production's two plus two staging pairs is over it, so the
+# apply fails with QuotaExceeded). Wait for them, at most 15 minutes.
+if [ -n "$compartment" ]; then
+  echo "waiting for the old staging boot volumes to finish terminating"
+  for _ in $(seq 1 90); do
+    # The backticks are JMESPath literals for the CLI, not shell expansions.
+    # shellcheck disable=SC2016
+    left=$(oci bv boot-volume list --profile "$profile" --auth security_token \
+      --compartment-id "$compartment" --all \
+      --query 'length(data[?starts_with("display-name", `overlift-staging`) && "lifecycle-state" == `TERMINATING`])')
+    [ "$left" = 0 ] && break
+    sleep 10
+  done
+  [ "$left" = 0 ] || die "the old staging boot volumes are still terminating after 15 minutes"
+fi
 
 step "tofu apply, with staging-db's temporary public IP"
 session
