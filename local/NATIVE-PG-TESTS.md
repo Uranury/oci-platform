@@ -27,12 +27,11 @@ The lab from `STEP5-TESTS.md`: controller, local-app and local-db on one Virtual
 ## Found and fixed
 
 1. **verify: the settings assert's `success_msg` was a dict** (test 2). `"{{ verify_pg_settings.query_result[0] }}"` renders to a dict, and `assert` refuses it ("Incorrect type for success_msg, expected a string or list and got <class 'dict'>") before checking anything, so the rest of local-db's verify never ran. Now `| to_json`. Retested: `--tags verify` passed on every host.
+2. **`--check` always failed at verify** (test 6). verify's read-only commands (`sshd -T`, `ss`, `psql`) are skipped in check mode, so its assertions saw empty output, and the `--check --diff` preview, the step to read before touching production's main-db, ended in a failure to ignore. `site.yml` now skips both verify plays in check mode; real runs verify as before. Not yet rerun in the lab.
+3. **The backup script failed when started by hand from an admin's home** (test 5): its pruning `find` couldn't return to a directory `postgres` can't enter and exited 1 after the dump was written. The script now `cd`s into the backup dir first. Not yet rerun in the lab.
 
 ## Seen, not changed
 
 - `base` has no offline guard like `postgresql`'s: on a host missing a base package with `apt_online=false`, apt fails with whatever its lists say (test 9: 404s). Production's main-db already has them.
 
 - Test 6: the lab's worktree had `base`'s `iptables` copied in, so it can't show whether production's main-db would get `iptables` installed (a full Ubuntu image usually has it). Running `--check --diff` on main-db will show it.
-- verify's `sshd -T` doesn't run in `--check` (a plain command), so `--check` on a db host always ends at the ssh assert. Same on master.
-
-- Running the backup script by hand as `sudo -u postgres` from a directory `postgres` can't enter (an admin's home) makes its pruning `find` exit 1 after the dump is written. Cron starts it in `postgres`'s home, so the nightly job isn't affected; run it from `/` by hand.

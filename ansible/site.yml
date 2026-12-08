@@ -70,8 +70,13 @@
   vars:
     connect_user: "{{ admin_user }}"
     jump_user: "{{ admin_user }}"
+  # Not in --check: its read-only commands (sshd -T, ss, psql) are skipped
+  # there, so the assertions would only see empty output. A --check --diff
+  # preview ends cleanly; a real run verifies.
   roles:
-    - { role: verify, tags: [verify] }
+    - role: verify
+      when: not ansible_check_mode
+      tags: [verify]
 
 - name: Smoke tests from the controller
   hosts: localhost
@@ -89,4 +94,5 @@
       ansible.builtin.import_role:
         name: verify
         tasks_from: external.yml
+      when: not ansible_check_mode
       tags: [verify]

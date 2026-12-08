@@ -6,6 +6,9 @@
 set -euo pipefail
 umask 077
 DIR={{ backup_dir }}
+# Run from the backup dir: started by hand from a directory postgres can't
+# enter (an admin's home), find would exit 1 after the dump.
+cd "$DIR"
 out="$DIR/{{ db_name }}-$(date +%F).dump"
 pg_dump --format=custom --file="$out.part" {{ db_name }}
 mv "$out.part" "$out"

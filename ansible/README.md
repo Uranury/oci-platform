@@ -176,7 +176,7 @@ For each run:
 ansible-playbook site.yml --ask-vault-pass --tags verify       # smoke tests only
 ansible-playbook site.yml --ask-vault-pass --tags deploy       # deploy the newest v* tag (git fetch --tags first)
 ansible-playbook site.yml --ask-vault-pass --tags deploy -e deploy_release_tag=v1.31.0   # a given tag, e.g. back to an older one
-ansible-playbook site.yml --ask-vault-pass --check --diff      # dry run
+ansible-playbook site.yml --ask-vault-pass --check --diff      # dry run (skips verify)
 ansible-playbook site.yml restore.yml --syntax-check && ansible-lint site.yml restore.yml
 
 ansible-playbook restore.yml --ask-vault-pass                  # restore test of the newest off-site dump (needs a valid OCI session)
