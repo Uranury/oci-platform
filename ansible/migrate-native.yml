@@ -1,0 +1,268 @@
+---
+# One-off: moves an application server from the native API (a system unit
+# running a binary under /opt/tsis1linux, from the roles at 83782e3) to
+# site.yml's setup (the API as a rootless Podman container), in place,
+# without recreating the VM. Runbook: ansible/README.md, "Migrating mainapp
+# from the native API".
+#
+#   ansible-playbook migrate-native.yml --ask-vault-pass
+#   ansible-playbook site.yml --ask-vault-pass       # then: must change nothing
+#
+# 1. Preflight, while the native API serves: refuse a host without it; run
+#    the roles that don't touch the API (base with its upgrade, ssh, firewall,
+#    packages, nginx); install Podman and pull every image once as root, so a
+#    missing tag or CPU variant fails here, then delete them.
+# 2. Switch: a fresh off-site dump with the native backup; archive what the
+#    native setup needs into migrate_archive and stop it; then site.yml's
+#    roles from users on. The API is down from the stop until deploy_release's
+#    /healthz (the image pull and a restart). If anything in the switch fails,
+#    the container is stopped and its unit removed, the archive is copied
+#    back, and the native API (and its backup timer) start again.
+# The archive stays for the cleanup a quiet week later (roadmap PR 3).
+
+- name: Preflight (the native API keeps serving)
+  hosts: app
+  become: true
+  pre_tasks:
+    - name: Refuse --check (the switch can't be previewed)
+      ansible.builtin.assert:
+        that: not ansible_check_mode
+        fail_msg: migrate-native.yml has no dry run; preview the unchanged roles with site.yml --check on a migrated host
+        quiet: true
+
+    - name: Look for the native API
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: migrate_native
+      loop:
+        - /etc/systemd/system/{{ app_name }}.service
+        - /opt/{{ app_name }}/current
+
+    - name: Refuse a host without the native API
+      ansible.builtin.assert:
+        that: migrate_native.results | map(attribute='stat.exists') | select | list | length == 2
+        fail_msg: >-
+          {{ inventory_hostname }} has no native API ({{ migrate_native.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}
+          missing): already migrated or never native. Run site.yml.
+        quiet: true
+
+    - name: Check that the native API answers
+      ansible.builtin.uri:
+        url: http://{{ app_listen_host }}:{{ app_port }}/healthz
+
+    # Decided once, here, so the preflight pull and deploy_release use the
+    # same tag (a host fact outranks the role default).
+    - name: Find the newest release tag on the controller
+      ansible.builtin.command: git describe --tags --abbrev=0 --match 'v*'  # noqa: command-instead-of-module
+      args:
+        chdir: "{{ playbook_dir }}/.."
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      register: migrate_git
+      when: deploy_release_tag | default('') | length == 0
+
+    - name: Use it for the whole migration
+      ansible.builtin.set_fact:
+        deploy_release_tag: "{{ deploy_release_tag | default('') if deploy_release_tag | default('') | length > 0 else migrate_git.stdout }}"
+
+  roles:
+    - { role: base, tags: [base] }
+    - { role: swap, tags: [swap] }
+    - { role: ssh, tags: [ssh] }
+    - { role: firewall, tags: [firewall] }
+    - { role: packages, tags: [packages] }
+    - { role: nginx, tags: [nginx] }
+
+  tasks:
+    - name: Install Podman
+      ansible.builtin.apt:
+        name: "{{ ['podman', 'uidmap'] + (['passt'] if container_network == 'pasta' else []) }}"
+        state: present
+
+    # As root, into root's store: the service accounts' stores need their
+    # new homes and subordinate ids, which can't change while the native API
+    # runs as tsis1linux (usermod refuses a busy account).
+    - name: Pull every image once, for this CPU
+      ansible.builtin.shell: |
+        set -euo pipefail
+        podman pull --quiet {{ item | quote }} >/dev/null
+        podman image inspect --format '{{ '{{.Architecture}}' }}' {{ item | quote }}
+      args:
+        executable: /bin/bash
+      register: migrate_pull
+      changed_when: false
+      failed_when: >-
+        migrate_pull.rc != 0
+        or migrate_pull.stdout != {'aarch64': 'arm64', 'x86_64': 'amd64'}[ansible_facts.architecture]
+      loop: "{{ [app_image ~ ':' ~ deploy_release_tag] + ([pg_image, oci_cli_image] if offsite_backup_enabled | bool else []) }}"
+
+    - name: Remove them from root's store
+      ansible.builtin.command: podman rmi --ignore {{ item }}
+      changed_when: false
+      loop: "{{ [app_image ~ ':' ~ deploy_release_tag] + ([pg_image, oci_cli_image] if offsite_backup_enabled | bool else []) }}"
+
+- name: Switch to the container
+  hosts: app
+  become: true
+  vars:
+    migrate_archive: /var/lib/{{ app_name }}-native
+    # Everything the native setup needs that site.yml's roles rewrite or
+    # remove. Copied (paths kept) under {{ migrate_archive }}/root.
+    migrate_native_paths:
+      - /etc/systemd/system/{{ app_name }}.service
+      - /etc/systemd/system/{{ app_name }}-offsite-backup.service
+      - /etc/systemd/system/{{ app_name }}-offsite-backup.timer
+      - /etc/{{ app_name }}
+      - /etc/sudoers.d/20-deployers
+      - /usr/local/bin/{{ app_name }}-offsite-backup.sh
+      - /opt/{{ app_name }}/current
+    # false where the native backup can't upload (staging has no bucket).
+    migrate_fresh_dump: "{{ offsite_backup_enabled | bool }}"
+    migrate_run_backup: "{{ offsite_backup_enabled | bool }}"
+    # Test only (lab): fail at the very end of the switch, to exercise the
+    # way back with the container up and everything installed.
+    migrate_fail_for_test: false
+  tasks:
+    - name: Look for the native off-site backup
+      ansible.builtin.stat:
+        path: /etc/systemd/system/{{ app_name }}-offsite-backup.timer
+      register: migrate_native_backup
+
+    # A oneshot: systemctl start returns when the upload is done.
+    - name: Take a fresh off-site dump with the native backup
+      ansible.builtin.systemd_service:
+        name: "{{ app_name }}-offsite-backup.service"
+        state: started
+      when: migrate_fresh_dump | bool and migrate_native_backup.stat.exists
+
+    - name: Create the archive
+      ansible.builtin.file:
+        path: "{{ migrate_archive }}/root"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Archive the native setup
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for p in {{ migrate_native_paths | map('quote') | join(' ') }}; do
+          [ -e "$p" ] || [ -L "$p" ] || continue
+          cp -a --parents "$p" {{ (migrate_archive ~ '/root/') | quote }}
+          echo "$p"
+        done
+      args:
+        executable: /bin/bash
+      register: migrate_archived
+      changed_when: true
+
+    - name: Stop the native API and its backup timer, and keep them from starting at boot
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop: "{{ [app_name ~ '.service'] + ([app_name ~ '-offsite-backup.timer'] if migrate_native_backup.stat.exists else []) }}"
+
+    - name: Remove the native units and the current release link (archived)
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/{{ app_name }}.service
+        - /etc/systemd/system/{{ app_name }}-offsite-backup.service
+        - /etc/systemd/system/{{ app_name }}-offsite-backup.timer
+        - /opt/{{ app_name }}/current
+
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Run site.yml's roles, and go back to native if anything fails
+      block:
+        # native_guard first: proves the native API is out of the way.
+        - name: Run the roles in site.yml's order
+          ansible.builtin.include_role:
+            name: "{{ migrate_role }}"
+          loop: "{{ ['native_guard', 'users', 'sudoers', 'podman', 'app', 'deploy_release']
+                    + (['offsite_backup'] if offsite_backup_enabled | bool else [])
+                    + ['imds_guard', 'acl'] }}"
+          loop_control:
+            loop_var: migrate_role
+
+        - name: Run pending handlers
+          ansible.builtin.meta: flush_handlers
+
+        # The containerised backup end to end, as the nightly timer will run it.
+        - name: Run the off-site backup once
+          ansible.builtin.command: >-  # noqa: command-instead-of-module
+            systemctl --user --machine={{ offsite_backup_user }}@
+            start {{ app_name }}-offsite-backup.service
+          changed_when: true
+          when: offsite_backup_enabled | bool and migrate_run_backup | bool
+
+        - name: Fail on purpose (migrate_fail_for_test)
+          ansible.builtin.fail:
+            msg: migrate_fail_for_test is set
+          when: migrate_fail_for_test | bool
+
+      rescue:
+        - name: Remember what failed
+          ansible.builtin.set_fact:
+            migrate_failed: "{{ ansible_failed_task.name | default('?') }}: {{ ansible_failed_result.msg | default('') | truncate(300) }}"
+
+        - name: Stop the container
+          ansible.builtin.command: systemctl --user --machine={{ app_name }}@ stop {{ app_name }}.service  # noqa: command-instead-of-module
+          changed_when: true
+          failed_when: false
+
+        # Quadlet units can't be disabled; without the file there is no unit,
+        # so it can't start at boot next to the native API.
+        - name: Move the Quadlet unit into the archive
+          ansible.builtin.shell: |
+            set -euo pipefail
+            f={{ app_quadlet_file | quote }}
+            [ -e "$f" ] || exit 0
+            mkdir -p {{ (migrate_archive ~ '/failed') | quote }}
+            mv "$f" {{ (migrate_archive ~ '/failed/') | quote }}
+            systemctl --user --machine={{ app_name }}@ daemon-reload
+          args:
+            executable: /bin/bash
+          changed_when: true
+          failed_when: false
+
+        - name: Stop the containerised backup timer
+          ansible.builtin.command: >-  # noqa: command-instead-of-module
+            systemctl --user --machine={{ offsite_backup_user }}@
+            disable --now {{ app_name }}-offsite-backup.timer
+          changed_when: true
+          failed_when: false
+          when: offsite_backup_enabled | bool
+
+        - name: Copy the native setup back
+          ansible.builtin.command: cp -a --remove-destination {{ migrate_archive }}/root/. /
+          changed_when: true
+
+        - name: Start the native API and its backup timer, enabled at boot
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: started
+            enabled: true
+            daemon_reload: true
+          loop: "{{ [app_name ~ '.service'] + ([app_name ~ '-offsite-backup.timer'] if migrate_native_backup.stat.exists else []) }}"
+
+        - name: Wait for the native API's /healthz
+          ansible.builtin.uri:
+            url: http://{{ app_listen_host }}:{{ app_port }}/healthz
+          register: migrate_back
+          until: migrate_back.status == 200
+          retries: 30
+          delay: 1
+          failed_when: false
+
+        - name: Fail the migration
+          ansible.builtin.fail:
+            msg: >-
+              The migration failed at {{ migrate_failed }}. Back on the native API, which
+              {{ 'answers /healthz' if migrate_back.status | default(0) == 200 else 'does NOT answer /healthz: look now' }}.
+              The failed Quadlet unit is in {{ migrate_archive }}/failed; fix the cause and run migrate-native.yml again.

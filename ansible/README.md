@@ -13,6 +13,7 @@ ansible/
   ansible.cfg                 inventory path, roles_path, pipelining, ssh options
   site.yml                    single entry point
   restore.yml                 restore the newest off-site dump (test or real)
+  migrate-native.yml          one-off: mainapp from the native API to the container, in place
   requirements.yml            collections: ansible.posix, community.postgresql, community.general
   inventory/
     hosts.yml                 groups app (mainapp) and db (main-db, via mainapp)
@@ -170,6 +171,45 @@ For each run:
    install it as a service: online only while you need it.
 3. Press the button. Stop the runner (Ctrl-C) when the run is over.
 
+## Migrating mainapp from the native API
+
+Production's mainapp still runs the native API (a system unit and a binary
+under `/opt/tsis1linux`, from the roles at `83782e3`), and `native_guard`
+keeps `site.yml` off it. `migrate-native.yml` converts it in place; the VM is
+never recreated. Rehearse on a native-built staging pair first.
+
+1. `git fetch --tags`; the newest `v*` tag is what gets deployed (or pass
+   `-e deploy_release_tag=…`). Check that the off-site backup is healthy.
+2. `ansible-playbook migrate-native.yml --ask-vault-pass`
+   - **Preflight** (the native API keeps serving): refuses a host without the
+     native API, and `--check`; runs base (with its upgrade), ssh, firewall,
+     packages and nginx; installs Podman and pulls the app, `pg_image` and
+     OCI CLI images once as root, checking they are for this CPU, then deletes
+     them. A missing tag or arm64 variant fails here, with nothing switched.
+   - **Switch:** a fresh off-site dump with the native backup; copies the
+     native units, `/etc/tsis1linux`, the deployers' sudoers file, the backup
+     script and the `current` link into `/var/lib/tsis1linux-native/root`
+     (paths kept); stops and removes the native units; then users, sudoers,
+     podman, app, deploy_release (the API is down from the stop to here:
+     an image pull and a start), offsite_backup, imds_guard, acl, and one run
+     of the containerised off-site backup.
+   - **The way back is automatic:** if anything in the switch fails, the
+     container is stopped and its Quadlet file moved to
+     `/var/lib/tsis1linux-native/failed`, the archive is copied back, and the
+     native API and its backup timer start again; the play then fails with
+     what went wrong. Fix it and run the playbook again.
+3. `ansible-playbook site.yml --ask-vault-pass`: must change nothing; its
+   `verify` runs every check.
+4. A quiet week later, the cleanup (archive, `/opt/tsis1linux`, `/opt/oci-cli`,
+   `postgresql-client-16`, `native_guard`).
+
+By hand, while the archive exists, the same way back: stop the container
+(`systemctl --user --machine=tsis1linux@ stop tsis1linux.service`) and move
+its Quadlet file out of `~tsis1linux/.config/containers/systemd/`, then
+`cp -a /var/lib/tsis1linux-native/root/. /`, `systemctl daemon-reload` and
+`systemctl enable --now tsis1linux.service tsis1linux-offsite-backup.timer`
+(after disabling the containerised backup timer, the same way as the API).
+
 ## Everyday commands
 
 ```
@@ -253,9 +293,10 @@ ssh mainapp sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-
 - **The native API.** `native_guard` stops the app play on a mainapp that
   still has the native API (`/etc/systemd/system/tsis1linux.service` or
   `/opt/tsis1linux/current`): two APIs would fight for port 8080. Today's
-  mainapp is still native: until `migrate-native.yml` has moved it aside, run
-  the app play against production from the last commit before the Podman
-  roles (`83782e3`), e.g. in a worktree. main-db already matches this
+  mainapp is still native: until `migrate-native.yml` has moved it aside (see
+  "Migrating mainapp from the native API"), run the app play against
+  production from the last commit before the Podman roles (`83782e3`), e.g.
+  in a worktree. main-db already matches this
   playbook's db play; run that with `--check --diff` first (it replaces the
   package's `pg_hba.conf` with the three rules above).
 - **Off-site backups.** main-db has no public IP, and this tenancy allows no
