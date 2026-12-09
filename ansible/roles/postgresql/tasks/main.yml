@@ -8,6 +8,7 @@
 - name: Look for the PostgreSQL package
   ansible.builtin.command: dpkg-query -W -f '${Status}' postgresql-{{ pg_version }}
   register: postgresql_pkg
+  check_mode: false  # a read: runs in --check too, so the preview sees real state
   changed_when: false
   failed_when: false
 

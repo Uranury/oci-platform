@@ -94,6 +94,7 @@
 - name: Check that the deploy bot does not exist on the database server
   ansible.builtin.command: id {{ deploy_user }}
   register: users_deploy_on_db
+  check_mode: false  # a read: runs in --check too, so the preview sees real state
   changed_when: false
   failed_when: users_deploy_on_db.rc == 0
   when: "'db' in group_names"

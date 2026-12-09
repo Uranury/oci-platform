@@ -35,6 +35,7 @@
 - name: Check whether the table is loaded
   ansible.builtin.command: nft list table inet {{ app_name }}
   register: firewall_table
+  check_mode: false  # a read: runs in --check too, so the preview sees real state
   changed_when: false
   failed_when: false
 
