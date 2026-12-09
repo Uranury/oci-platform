@@ -123,6 +123,8 @@
     # Test only (lab): fail at the very end of the switch, to exercise the
     # way back with the container up and everything installed.
     migrate_fail_for_test: false
+    # The backup account's user manager, from root (systemd 248+).
+    migrate_backup_ctl: systemctl --user --machine={{ offsite_backup_user }}@
   tasks:
     - name: Look for the native off-site backup
       ansible.builtin.stat:
@@ -195,7 +197,7 @@
 
         # The containerised backup end to end, as the nightly timer will run it.
         - name: Run the off-site backup once
-          ansible.builtin.command: systemctl --user --machine={{ offsite_backup_user }}@ start {{ app_name }}-offsite-backup.service  # noqa: command-instead-of-module
+          ansible.builtin.command: "{{ migrate_backup_ctl }} start {{ app_name }}-offsite-backup.service"
           changed_when: true
           when: offsite_backup_enabled | bool and migrate_run_backup | bool
 
@@ -230,7 +232,7 @@
           failed_when: false
 
         - name: Stop the containerised backup timer
-          ansible.builtin.command: systemctl --user --machine={{ offsite_backup_user }}@ disable --now {{ app_name }}-offsite-backup.timer  # noqa: command-instead-of-module
+          ansible.builtin.command: "{{ migrate_backup_ctl }} disable --now {{ app_name }}-offsite-backup.timer"
           changed_when: true
           failed_when: false
           when: offsite_backup_enabled | bool
