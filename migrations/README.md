@@ -4,22 +4,33 @@ How Overlift's database migrations behave in production now that releases deploy
 
 ## How migrations run
 
-- Migrations are numbered `.up.sql`/`.down.sql` pairs in `migrations/`, embedded in the binary. Every release migrates the database to its own newest migration at startup (`internal/db.Migrate`, golang-migrate), before the database ping, the seed and the listener. Only then does it send `READY=1`.
+- Migrations are the numbered `.up.sql`/`.down.sql` pairs in this folder, embedded in the binary (`embed.go` takes `*.sql` only, so this file isn't). Every release migrates the database to its own newest migration at startup (`internal/db.Migrate`, golang-migrate), before the database ping, the seed and the listener. Only then does it send `READY=1`.
 - golang-migrate records the state in `schema_migrations` (one row: `version`, `dirty`). It sets `dirty = true` before running a file and `false` after it succeeds.
 - Each file is sent to Postgres in one `Exec`, which Postgres runs as one implicit transaction. So a file applies completely or not at all, as long as it contains no `BEGIN`/`COMMIT` of its own and nothing that can't run in a transaction (`CREATE INDEX CONCURRENTLY`, `ALTER TYPE … ADD VALUE` before Postgres 12, `VACUUM`). All 11 migrations so far are atomic.
 - Down migrations are never run automatically: not by the app, not by auto-update, not by `deploy_release`.
 - A release that fails before `READY=1` (a failed migration included) fails its start. Auto-update, or `deploy_release`, then puts the previous release back. That one starts on whatever schema the failed one left behind.
-- The rule that makes that work: migrations are **expand, then contract** (`CONTRIBUTING.md`). A migration only adds what older code ignores; removing or changing something waits until no release you might roll back to still uses it.
+- The rule that makes that work: migrations are **expand, then contract** ([`CONTRIBUTING.md`](../CONTRIBUTING.md)). A migration only adds what older code ignores; removing or changing something waits until no release you might roll back to still uses it.
 
-## What happens, case by case
+## Scenarios
 
-| Database at startup | Behaviour (from #71) |
-|---|---|
-| Behind the release | Migrates, starts |
-| At the release's version | Starts |
-| Newer, clean (a rollback) | Logs `database schema is newer than this release`, starts, schema untouched |
-| Newer, dirty | Refuses to start (gap 2) |
-| A migration fails | Refuses to start; the database is left dirty at that version (gap 2) |
+What should happen in each case, and whether it does today. "No" rows are the open gaps below. "Previous release" is the one that ran before; v1.41.1 is #71's release.
+
+| # | Scenario | Intended behaviour | Today | Met |
+|---|---|---|---|---|
+| 1 | A release starts on a new, empty database | Applies every migration, starts | As intended | Yes |
+| 2 | A release with new migrations starts | Applies them, then sends `READY=1` | As intended | Yes |
+| 3 | A release starts on a database already at its version | Nothing to apply, starts | As intended | Yes |
+| 4 | A migration fails (atomic file) | The new release fails its start, the previous release comes back and serves on the unchanged schema | The database is left dirty; the previous release refuses it; the API is down until a manual reset | **No** (gap 2) |
+| 5 | A migration fails halfway (a non-atomic file) | Every release refuses to start until a person repairs the schema | As intended | Yes |
+| 6 | A release migrates fine (expand-only), then fails later in its startup | The previous release comes back and runs on the newer schema | As intended (from v1.41.1) | Yes |
+| 7 | Same, but the migration broke the rule (a one-step rename or drop) | The previous release refuses to start (it can't work on that schema) | The previous release starts and fails with 500s on requests that touch the changed column | **No** (gap 3) |
+| 8 | Promote or pin an older release back past expand-only migrations | The older release runs on the newer schema | As intended (to v1.41.1 or newer) | Yes |
+| 9 | Promote or pin an older release back past a proper contract step (R3 in gap 3's table) | The older release refuses to start; auto-update keeps the newer one | The older release starts, 500s on the removed column | **No** (gap 3) |
+| 10 | Promote or pin a release older than v1.41.1 back past any migration | Not supported: it refuses to start, auto-update keeps the newer release | As intended | Yes |
+| 11 | A promoted migration destroys data that turns out to be needed | Restore from a dump taken just before it ran | The newest dump is the nightly one: up to a day of data lost, unless a dump was taken by hand before promoting | **No** (gap 4) |
+| 12 | A migration applied cleanly but is wrong | An operator undoes it with its down file, after a dump, or ships a fix forward | As intended (manual; runbook) | Yes |
+| 13 | A migration that fails on production's data | Fails on staging first, before anyone promotes it | As intended, against production's data as of staging's last rebuild (`rebuild.sh` restores the newest dump) | Yes |
+| 14 | Any down migration | Never runs on its own | As intended | Yes |
 
 ## Gaps
 
