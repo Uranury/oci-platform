@@ -195,9 +195,7 @@
 
         # The containerised backup end to end, as the nightly timer will run it.
         - name: Run the off-site backup once
-          ansible.builtin.command: >-  # noqa: command-instead-of-module
-            systemctl --user --machine={{ offsite_backup_user }}@
-            start {{ app_name }}-offsite-backup.service
+          ansible.builtin.command: systemctl --user --machine={{ offsite_backup_user }}@ start {{ app_name }}-offsite-backup.service  # noqa: command-instead-of-module
           changed_when: true
           when: offsite_backup_enabled | bool and migrate_run_backup | bool
 
@@ -232,9 +230,7 @@
           failed_when: false
 
         - name: Stop the containerised backup timer
-          ansible.builtin.command: >-  # noqa: command-instead-of-module
-            systemctl --user --machine={{ offsite_backup_user }}@
-            disable --now {{ app_name }}-offsite-backup.timer
+          ansible.builtin.command: systemctl --user --machine={{ offsite_backup_user }}@ disable --now {{ app_name }}-offsite-backup.timer  # noqa: command-instead-of-module
           changed_when: true
           failed_when: false
           when: offsite_backup_enabled | bool
