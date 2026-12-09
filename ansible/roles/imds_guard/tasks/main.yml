@@ -43,6 +43,7 @@
 - name: Check whether the guard table is loaded
   ansible.builtin.command: nft list table inet {{ imds_guard_table }}
   register: imds_guard_loaded
+  check_mode: false  # a read: runs in --check too, so the preview sees real state
   changed_when: false
   failed_when: false
 

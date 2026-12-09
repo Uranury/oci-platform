@@ -54,6 +54,7 @@
   args:
     executable: /bin/bash
   register: podman_overlap
+  check_mode: false  # a read: runs in --check too, so the preview sees real state
   changed_when: false
   failed_when: podman_overlap.rc != 0
   loop: [/etc/subuid, /etc/subgid]

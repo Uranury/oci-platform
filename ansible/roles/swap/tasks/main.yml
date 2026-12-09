@@ -28,6 +28,7 @@
     - name: Check whether the file is formatted as swap
       ansible.builtin.command: blkid -o value -s TYPE {{ swap_file }}
       register: swap_type
+      check_mode: false  # a read: runs in --check too, so the preview sees real state
       changed_when: false
       failed_when: false
 
@@ -47,6 +48,7 @@
     - name: Check whether it is in use
       ansible.builtin.command: swapon --show=NAME --noheadings
       register: swap_active
+      check_mode: false  # a read: runs in --check too, so the preview sees real state
       changed_when: false
 
     - name: Turn it on
