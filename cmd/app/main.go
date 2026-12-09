@@ -22,6 +22,7 @@ import (
 	"github.com/Uranury/oci-platform/internal/db"
 	"github.com/Uranury/oci-platform/internal/handler"
 	"github.com/Uranury/oci-platform/internal/repo"
+	"github.com/Uranury/oci-platform/internal/sdnotify"
 	"github.com/Uranury/oci-platform/internal/seed"
 	"github.com/Uranury/oci-platform/internal/service"
 	"github.com/Uranury/oci-platform/pkg/dbutil"
@@ -131,21 +132,38 @@ func run() error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	// Bound before serving, so READY=1 below means connections are accepted.
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return err
+	}
+	slog.Info("listening", "addr", ln.Addr().String())
+
 	serveErr := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", srv.Addr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- err
 			return
 		}
 		serveErr <- nil
 	}()
 
+	// Migrated, connected, seeded and listening: tell the supervisor (Quadlet
+	// Notify=true waits for this). Without $NOTIFY_SOCKET nothing is sent.
+	// A failure isn't fatal: a supervisor waiting for READY times out the
+	// start on its own.
+	if _, err := sdnotify.Notify(sdnotify.Ready); err != nil {
+		slog.Warn("could not report readiness", "err", err)
+	}
+
 	select {
 	case err := <-serveErr:
 		return err
 	case <-ctx.Done():
 		slog.Info("shutting down")
+		if _, err := sdnotify.Notify(sdnotify.Stopping); err != nil {
+			slog.Warn("could not report stopping", "err", err)
+		}
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
