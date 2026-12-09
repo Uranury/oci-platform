@@ -179,10 +179,10 @@ jobs:
 
       # The vault is not decrypted in CI: neither step needs the secrets.
       - name: Syntax check
-        run: ansible-playbook site.yml restore.yml --syntax-check
+        run: ansible-playbook site.yml restore.yml migrate-native.yml --syntax-check
 
       - name: ansible-lint
-        run: ansible-lint site.yml restore.yml
+        run: ansible-lint site.yml restore.yml migrate-native.yml
 
   # The container image (./Dockerfile) for linux/amd64 and linux/arm64:
   # production is A1 (arm64), the rehearsal pair and the capacity fallback
