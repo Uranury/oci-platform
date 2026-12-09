@@ -92,10 +92,25 @@
         executable: /bin/bash
       register: migrate_pull
       changed_when: false
-      failed_when: >-
-        migrate_pull.rc != 0
-        or migrate_pull.stdout != {'aarch64': 'arm64', 'x86_64': 'amd64'}[ansible_facts.architecture]
+      failed_when: false
       loop: "{{ [app_image ~ ':' ~ deploy_release_tag] + ([pg_image, oci_cli_image] if offsite_backup_enabled | bool else []) }}"
+
+    - name: Check that each one pulled, for this CPU
+      ansible.builtin.assert:
+        that:
+          - item.rc == 0
+          - item.stdout == migrate_arch
+        fail_msg: >-
+          {{ item.item }}:
+          {{ ('not pulled: ' ~ (item.stderr_lines | last | default('podman rc ' ~ item.rc)))
+             if item.rc != 0 else ('is ' ~ item.stdout ~ ', this host needs ' ~ migrate_arch) }}.
+          Nothing has been switched; the native API still serves.
+        quiet: true
+      loop: "{{ migrate_pull.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      vars:
+        migrate_arch: "{{ {'aarch64': 'arm64', 'x86_64': 'amd64'}[ansible_facts.architecture] }}"
 
     - name: Remove them from root's store
       ansible.builtin.command: podman rmi --ignore {{ item }}
@@ -164,29 +179,30 @@
       register: migrate_archived
       changed_when: true
 
-    - name: Stop the native API and its backup timer, and keep them from starting at boot
-      ansible.builtin.systemd_service:
-        name: "{{ item }}"
-        state: stopped
-        enabled: false
-      loop: "{{ [app_name ~ '.service'] + ([app_name ~ '-offsite-backup.timer'] if migrate_native_backup.stat.exists else []) }}"
-
-    - name: Remove the native units and the current release link (archived)
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - /etc/systemd/system/{{ app_name }}.service
-        - /etc/systemd/system/{{ app_name }}-offsite-backup.service
-        - /etc/systemd/system/{{ app_name }}-offsite-backup.timer
-        - /opt/{{ app_name }}/current
-
-    - name: Reload systemd
-      ansible.builtin.systemd_service:
-        daemon_reload: true
-
-    - name: Run site.yml's roles, and go back to native if anything fails
+    - name: Switch, and go back to native if anything fails
       block:
+        # In the block, so a failure here already goes back to native.
+        - name: Stop the native API and its backup timer, and keep them from starting at boot
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: stopped
+            enabled: false
+          loop: "{{ [app_name ~ '.service'] + ([app_name ~ '-offsite-backup.timer'] if migrate_native_backup.stat.exists else []) }}"
+
+        - name: Remove the native units and the current release link (archived)
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/systemd/system/{{ app_name }}.service
+            - /etc/systemd/system/{{ app_name }}-offsite-backup.service
+            - /etc/systemd/system/{{ app_name }}-offsite-backup.timer
+            - /opt/{{ app_name }}/current
+
+        - name: Reload systemd
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
         # native_guard first: proves the native API is out of the way.
         - name: Run the roles in site.yml's order
           ansible.builtin.include_role:

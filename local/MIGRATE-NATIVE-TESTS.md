@@ -36,9 +36,10 @@ Order run: 1; 9 and 10 (from `native`); 5, 6, 7, 2, 8 (from `native`, one chain)
 
 - **The way back made `/` mode 0700** (test 9, found in review before the first lab run). The archive's `root` directory was created 0700, and `cp -a <archive>/root/. /` gives the destination directory the source's own mode and owner, so `/` became 0700: no account but root could get past it (the native API as `tsis1linux` couldn't start its binary, nginx's workers couldn't read, logins would fail). Reproduced in a scratch directory. Fix: `/var/lib/tsis1linux-native` is 0700 and `root` inside it 0755, like `/`. The README's way back by hand uses the same copy and is safe with it too.
 
+- **Stopping the native API had no way back** (seen in review of the lab results). The tasks that stop the native API and its backup timer, remove their units and reload systemd ran before the `block`, so a failure there left the API down with nobody bringing it back. They are now the `block`'s first tasks; the rescue copes with the partial state (it copies the archive back and starts the units). Not yet rerun in the lab: the staging rehearsal exercises it.
+- **The preflight pull's failure said only "non-zero return code"** (test 4). The pull no longer fails by itself; an assert after it names the image and podman's last line, or the image's architecture against the host's, and says nothing has been switched: "ghcr.io/uranury/oci-platform:v9.9.9: not pulled: Error: initializing source …: manifest unknown." Rendered locally with made-up results (a missing tag, an amd64 image on aarch64, a good one); not yet rerun in the lab.
+
 ## Seen, not changed
 
-- The tasks that stop the native API and remove its units run before the `block`, so a failure in them has no automatic way back (the API stays down until someone acts). Moving them into the `block` would cover it; the rescue already copes with a partial state.
-- Test 4's failure says only "non-zero return code"; the reason (no such manifest) is in podman's stderr further down. A message naming the image and tag would read faster in a production run.
 - After a way back and a later successful migration, the failed Quadlet file stays in `/var/lib/tsis1linux-native/failed`. Harmless; PR 3's cleanup removes the whole archive.
 - A host with only one of the two native paths is refused by both `migrate-native.yml` and `native_guard`. Unlikely on mainapp, and safe.
