@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+# Drop-in for Podman's podman-auto-update.timer (user unit of {{ app_name }}),
+# written by deploy_release in follow mode: replaces its daily schedule.
+[Timer]
+OnCalendar=
+OnCalendar={{ deploy_release_update_calendar }}
+RandomizedDelaySec={{ deploy_release_update_delay }}

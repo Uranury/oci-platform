@@ -1,15 +1,34 @@
 ---
-# Image tag to deploy (app_image in group_vars/app.yml). Default: the newest
-# v* tag in the controller's checkout (git describe), which CI's publish job
-# pushes for every green master push. Never latest.
-#   -e deploy_release_tag=v1.32.0
+# Two modes (app_image in group_vars/all/vars.yml):
+#
+# Follow, the default: the unit names the moving tag deploy_release_follow
+# (group_vars: stable in production, which the "Promote to production"
+# workflow moves; host_vars: latest on staging, which every release moves)
+# with AutoUpdate=registry, and podman-auto-update.timer of the API's account
+# pulls a new image when the tag moves, restarts the unit and rolls back if
+# the new container doesn't send READY=1.
+#
+# Pin, for a rollback or debugging: -e deploy_release_tag=v1.40.1 names that
+# exact tag and turns the timer off, until a run without it follows again.
+deploy_release_follow: stable
 deploy_release_tag: ""
-deploy_release_source_dir: "{{ playbook_dir }}/.."
+# The first release whose image sends READY=1 (#68). The unit has
+# Notify=true, so an older image never counts as started: systemd gives up
+# on it after TimeoutStartSec (90 s) and the deploy rolls back. Pin mode
+# refuses anything older.
+deploy_release_min_version: "1.40.0"
+# podman-auto-update.timer (a drop-in replaces Podman's daily schedule): when
+# the account checks the registry for a new image under the followed tag
+# (systemd.time OnCalendar), plus a random delay of up to that many seconds.
+deploy_release_update_calendar: "*:0/15"
+deploy_release_update_delay: 60
 # Check that the tag is on the registry before touching the VM. false only
 # for an image that exists locally on the VM but not on the registry (tests).
 deploy_release_check_registry: true
-# Tags kept pulled on the VM, the live one included (the rest are removed).
+# Pin mode: pinned tags kept pulled, the live one included, for a quick
+# rollback (follow mode keeps only the followed tag; a pin pulls what it needs).
 deploy_release_keep: 5
 deploy_release_prune: true
-# Where the role remembers which tags it deployed, newest last.
+# Where pin mode remembers which tags it deployed, newest last. Follow mode
+# removes it.
 deploy_release_history: "{{ app_home }}/deployed-tags"

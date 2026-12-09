@@ -50,6 +50,14 @@ system), so read the part about the area you're changing first.
      changing a query or adding a migration, and commit the generated code.
    - Schema changes are a new numbered pair in `migrations/`; never edit an
      existing migration.
+   - A migration must keep the previous release working (expand, then
+     contract): add a column or table in one release, start using it, and
+     drop or rename what the old code reads only in a later one. Production
+     updates itself (Podman auto-update, see `ansible/README.md`), and a
+     rollback puts the previous image back but never undoes a migration, so
+     for a while the old binary runs on the new schema. There is no dump
+     right before an update either; the nightly off-site dump is the
+     safety net.
    - Build screens from the shared components in `web/src/ui/`.
 4. Add or update tests for what you changed.
 5. Run the same checks CI runs:

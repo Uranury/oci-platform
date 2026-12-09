@@ -26,3 +26,8 @@ tls_enabled: false
 # gets no tag and no access (infra/staging). Restores still work: restore.yml
 # downloads production's newest dump with the operator's own OCI login.
 offsite_backup_enabled: false
+
+# Staging takes every release: it follows latest, which CI's publish job moves
+# on each merge to master, so a release runs here before it is promoted to
+# production (stable).
+deploy_release_follow: latest

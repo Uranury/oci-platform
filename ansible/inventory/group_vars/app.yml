@@ -73,8 +73,9 @@ imds_guard_table: "{{ app_name }}-imds"
 # The API runs as a rootless Podman container (Quadlet user unit) under
 # app_name, whose home holds the image store.
 app_home: /var/lib/{{ app_name }}
-# Public, multi-arch, published by CI's publish job. Deploys pin a version
-# tag (deploy_release), never latest.
+# Public, multi-arch, published by CI's publish job under the release
+# version, sha-<short> and latest; stable is moved by the "Promote to
+# production" workflow.
 app_image: ghcr.io/uranury/oci-platform
 # Its Quadlet unit (written by deploy_release)
 app_quadlet_file: "{{ app_home }}/.config/containers/systemd/{{ app_name }}.container"
@@ -87,5 +88,11 @@ podman_users: >-
   {{ [{'name': app_name, 'subid_start': 1000000}]
      + ([{'name': offsite_backup_user, 'subid_start': 1100000}] if offsite_backup_enabled | bool else []) }}
 
-# deploy_release role: image tags kept pulled for a quick rollback
+# deploy_release role. The moving tag the API follows: stable, which only
+# the "Promote to production" workflow moves (staging's host_vars: latest).
+# podman-auto-update.timer checks it on this schedule (OnCalendar), plus up
+# to deploy_release_update_delay seconds. Pin mode (-e deploy_release_tag=…)
+# keeps the last deploy_release_keep pinned tags pulled.
+deploy_release_follow: stable
+deploy_release_update_calendar: "*:0/15"
 deploy_release_keep: 5
