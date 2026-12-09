@@ -236,9 +236,10 @@ reaches into them and no credentials leave the laptop.
   `sudo journalctl _SYSTEMD_USER_UNIT=podman-auto-update.service`.
 - **Its limits:** auto-update has no `/healthz` check (a release that
   starts but answers badly stays) and no hook to take a dump first. A
-  rolled-back release keeps failing on every timer run until the tag moves
-  again: about 90 s of downtime each time, so promote only what ran on
-  staging. Migrations are never rolled back, which is why they must keep
+  rolled-back release is tried again on every timer run until the tag
+  moves: each time two restarts (about a second of downtime each) and up
+  to 90 s on the bad release, serving if it listens or down if it crashes,
+  so promote only what ran on staging. Migrations are never rolled back, which is why they must keep
   the previous release working (`CONTRIBUTING.md`); the nightly off-site
   dump is the way back for data.
 - **Rollback:** promote the previous release (production goes back within

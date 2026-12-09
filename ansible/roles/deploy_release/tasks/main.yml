@@ -102,10 +102,11 @@
     # The image ID, not the tag: under a moving tag the previous image is the
     # one the tag pointed at before this pull.
     - name: Read the live container's image
-      ansible.builtin.command: podman container inspect --format {{ '{{.ImageName}} {{.Image}}' }} {{ app_name }}
+      ansible.builtin.command: podman container inspect --format '{{ "{{.ImageName}} {{.Image}}" }}' {{ app_name }}
       register: deploy_release_live
       changed_when: false
-      failed_when: false
+      # No container yet (first deploy) is fine; any other error is not.
+      failed_when: deploy_release_live.rc != 0 and deploy_release_live.stderr is not search('no such container', ignorecase=true)
       check_mode: false  # a read
 
     - name: Remember the live unit and image
@@ -178,7 +179,7 @@
           delay: 1
 
         - name: Read the running container's image
-          ansible.builtin.command: podman container inspect --format {{ '{{.ImageName}} {{.Image}}' }} {{ app_name }}
+          ansible.builtin.command: podman container inspect --format '{{ "{{.ImageName}} {{.Image}}" }}' {{ app_name }}
           register: deploy_release_running
           changed_when: false
 
