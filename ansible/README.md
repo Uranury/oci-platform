@@ -46,7 +46,7 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 | `app` | app | `setup-fs.sh app`: the environment file (0640 `root:tsis1linux`, read by Podman) |
 | `offsite_backup` | app | new: nightly `pg_dump` to OCI Object Storage (`infra/`): two rootless containers (`pg_image`, `oci_cli_image`) from a user timer of `tsis1linux-backup` |
 | `imds_guard` | app | new: nftables output rule, only listed users may reach the metadata service (`nft -c` first) |
-| `deploy_release` | app | `push-release.sh` + `activate-release.sh`: pull an image tag, point the Quadlet unit at it, health check, roll back on failure, keep the last 5 tags |
+| `deploy_release` | app | `push-release.sh` + `activate-release.sh`: point the Quadlet unit at the followed tag (`stable`, staging `latest`) and turn on Podman's auto-update timer, or pin a release; pull, health check, roll back on failure |
 | `acl` | all | `setup-perms.sh` (runs last in each play) |
 | `bootstrap_cleanup` | all | SIS #3 §6: remove the `ubuntu` login |
 | `verify` | all + controller | `verify.sh` + `local/scripts/smoke.sh` |
@@ -55,9 +55,9 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 
 - Ansible (ansible-core 2.16+) and the collections:
   `ansible-galaxy collection install -r requirements.yml`
-- git, with the release tags fetched (`git fetch --tags`): by default the
-  playbook deploys the newest `v*` tag in the checkout (`git describe`). The
-  image itself comes from GHCR, built by CI, so no Go or Node is needed
+- Nothing to build: the image comes from GHCR, built by CI, so no Go or
+  Node is needed. Which release runs is the `stable` tag there (see
+  "Automatic deploys"), not the checkout
 - A CA bundle for Ansible's Python: the smoke tests call the site over HTTPS
   and check its certificate. A python.org Python on macOS ships none
   (`CERTIFICATE_VERIFY_FAILED` even for google.com): run its
@@ -83,7 +83,8 @@ commands such as `ansible all -m ping` see the same variables as the playbook.
 | `-e` | `tls_staging=true` | get an untrusted certificate from Let's Encrypt staging (no rate limits) to try the setup; the next run without it swaps in a real one |
 | `-e` | `bootstrap_user=ubuntu` | first run only: log in as the cloud image user |
 | `-e` | `apt_online=true` | while main-db has its temporary public IP |
-| `-e` | `deploy_release_tag=v1.32.0` | deploy this image tag instead of the newest `v*` tag in the checkout; never `latest` |
+| `group_vars/app.yml` | `deploy_release_follow`, `deploy_release_update_calendar` | the tag the API follows (`stable`; staging's host_vars: `latest`) and how often Podman checks it (every 15 minutes) |
+| `-e` | `deploy_release_tag=v1.40.1` | pin this release instead of following (rollback, debugging); auto-update stays off until a run without it. v1.40.0 or newer |
 
 ## Bootstrapping new VMs
 
@@ -178,8 +179,9 @@ under `/opt/tsis1linux`, from the roles at `83782e3`), and `native_guard`
 keeps `site.yml` off it. `migrate-native.yml` converts it in place; the VM is
 never recreated. Rehearse on a native-built staging pair first.
 
-1. `git fetch --tags`; the newest `v*` tag is what gets deployed (or pass
-   `-e deploy_release_tag=…`). Check that the off-site backup is healthy.
+1. `git fetch --tags`; the newest `v*` tag is what gets deployed, pinned (or
+   pass `-e deploy_release_tag=…`). Step 3's `site.yml` then follows
+   `stable`. Check that the off-site backup is healthy.
 2. `ansible-playbook migrate-native.yml --ask-vault-pass`
    - **Preflight** (the native API keeps serving): refuses a host without the
      native API, and `--check`; runs base (with its upgrade), ssh, firewall,
@@ -210,12 +212,53 @@ its Quadlet file out of `~tsis1linux/.config/containers/systemd/`, then
 `systemctl enable --now tsis1linux.service tsis1linux-offsite-backup.timer`
 (after disabling the containerised backup timer, the same way as the API).
 
+## Automatic deploys
+
+Every merge to master is a release: CI tags it (`v1.X.Y`) and pushes the
+image under that version, `sha-<short>` and `latest`. The VMs pull; nothing
+reaches into them and no credentials leave the laptop.
+
+- **Staging follows `latest`** (`deploy_release_follow` in
+  `inventory-staging/host_vars/staging-app.yml`), so it runs each release
+  within about 15 minutes of CI publishing it.
+- **Production follows `stable`**, which only the **Promote to production**
+  workflow moves (Actions → Promote to production → Run workflow, with the
+  release tag). It checks that the release is on GHCR for amd64 and arm64
+  and is v1.40.0 or newer, then points `stable` at the release's own image
+  index (same digest). mainapp picks it up within about 15 minutes.
+- **How:** the Quadlet unit names the moving tag with
+  `AutoUpdate=registry`, and the API account's own
+  `podman-auto-update.timer` (Podman's, schedule from
+  `deploy_release_update_calendar` through a drop-in) asks the registry
+  whether the tag's digest changed. If so it pulls, restarts the unit and,
+  if the new container doesn't send `READY=1` in time, tags the previous
+  image again and restarts that. What it did is in
+  `sudo journalctl _SYSTEMD_USER_UNIT=podman-auto-update.service`.
+- **Its limits:** auto-update has no `/healthz` check (a release that
+  starts but answers badly stays) and no hook to take a dump first. A
+  rolled-back release keeps failing on every timer run until the tag moves
+  again: about 90 s of downtime each time, so promote only what ran on
+  staging. Migrations are never rolled back, which is why they must keep
+  the previous release working (`CONTRIBUTING.md`); the nightly off-site
+  dump is the way back for data.
+- **Rollback:** promote the previous release (production goes back within
+  15 minutes), or right away: `--tags deploy -e deploy_release_tag=v1.X.Y`
+  pins it and turns the timer off. A pin survives reboots and stays until
+  a deploy without `deploy_release_tag`, which follows again. Only releases
+  from v1.40.0 can be pinned (older images never send `READY=1`).
+- **Checks:** `--tags verify` passes when the unit follows the expected tag
+  with the timer on and `podman auto-update --dry-run` has nothing pending,
+  or when it is pinned to a release with the timer off (it says so).
+- **The first time** on production: promote a release before running the
+  playbook (the deploy refuses a `stable` that isn't on GHCR), then
+  `--tags deploy`.
+
 ## Everyday commands
 
 ```
 ansible-playbook site.yml --ask-vault-pass --tags verify       # smoke tests only
-ansible-playbook site.yml --ask-vault-pass --tags deploy       # deploy the newest v* tag (git fetch --tags first)
-ansible-playbook site.yml --ask-vault-pass --tags deploy -e deploy_release_tag=v1.31.0   # a given tag, e.g. back to an older one
+ansible-playbook site.yml --ask-vault-pass --tags deploy       # follow stable now (pull, restart if it moved, timer on)
+ansible-playbook site.yml --ask-vault-pass --tags deploy -e deploy_release_tag=v1.40.1   # pin a release, timer off
 ansible-playbook site.yml --ask-vault-pass --check --diff      # dry run (skips verify)
 ansible-playbook site.yml restore.yml --syntax-check && ansible-lint site.yml restore.yml
 
@@ -275,13 +318,19 @@ ssh mainapp sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-
   filesystem, no capabilities, `NoNewPrivileges`. Manage it as that user:
   `sudo systemctl --user --machine=tsis1linux@ status tsis1linux` and
   `sudo journalctl _SYSTEMD_USER_UNIT=tsis1linux.service`.
-- **Deploys.** `deploy_release` takes a tag, never `latest`: checks on the
-  laptop that GHCR has it (before touching the VM), pulls it while the old
-  container keeps serving, points the unit's `Image=` at it, restarts and waits
-  for `/healthz`. If the new tag doesn't come up, it points the unit back at
-  the previous tag, restarts that and fails the play. A restart never pulls
-  (`Pull=never`). The last `deploy_release_keep` tags stay pulled for a quick
-  rollback; older ones are removed. The deploy bot may only run
+- **Deploys.** See "Automatic deploys" for the two modes. Either way
+  `deploy_release` checks on the laptop that GHCR has the tag (before
+  touching the VM), pulls it while the old container keeps serving, writes
+  the unit, restarts if the unit or the image changed and waits for
+  `/healthz`. If the new one doesn't come up, it puts the previous unit back,
+  points the previous tag at the previous image ID (which also undoes a
+  moving tag's pull), restarts that and fails the play. `Notify=true`: the
+  API sends `READY=1` once it has migrated, reached the database and bound
+  its port, and only then is the unit started, so a release that can't do
+  that fails its start (after `TimeoutStartSec`, 90 s) instead of half
+  running. A pinned unit never pulls (`Pull=never`) and the last
+  `deploy_release_keep` pinned tags stay pulled; following keeps only the
+  followed tag. The deploy bot may only run
   `systemctl --user --machine=tsis1linux@ restart tsis1linux.service`.
 - **PostgreSQL is Ubuntu's package.** `postgresql-16` on main-db, so security
   updates arrive with unattended-upgrades and nothing on that side is

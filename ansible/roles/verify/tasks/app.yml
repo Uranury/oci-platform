@@ -117,16 +117,69 @@
       register: verify_container
       changed_when: false
 
-    - name: "Container: runs the pinned tag (not latest), read-only, expected network"
-      vars:
-        verify_unit_image: "{{ (verify_quadlet.content | b64decode | regex_findall('(?m)^Image=(\\S+)$') | first | default('')) }}"
+    - name: "Container: read the unit's image and mode"
+      ansible.builtin.set_fact:
+        verify_unit_image: "{{ verify_quadlet.content | b64decode | regex_findall('(?m)^Image=(\\S+)$') | first | default('') }}"
+        verify_unit_follows: "{{ verify_quadlet.content | b64decode is search('(?m)^AutoUpdate=registry$') }}"
+
+    - name: "Container: runs the unit's image, read-only, expected network"
       ansible.builtin.assert:
         that:
           - verify_unit_image is match('^' ~ (app_image | regex_escape) ~ ':')
-          - verify_unit_image is not search(':latest$')
           - verify_container.stdout == verify_unit_image ~ ' true ' ~ container_network
         success_msg: "{{ verify_container.stdout }}"
         fail_msg: "unit says {{ verify_unit_image }}, container: {{ verify_container.stdout }}"
+
+    # Notify=true: the unit is started only once the API has sent READY=1,
+    # which is what deploys and auto-update roll back on.
+    - name: "Container: read the unit's type"
+      ansible.builtin.command: systemctl --user show {{ app_name }}.service -p Type --value  # noqa: command-instead-of-module
+      register: verify_app_type
+      changed_when: false
+      failed_when: verify_app_type.stdout != 'notify'
+
+    - name: "Deploys: read podman-auto-update.timer"
+      ansible.builtin.command: systemctl --user show podman-auto-update.timer -p UnitFileState -p ActiveState  # noqa: command-instead-of-module
+      register: verify_timer
+      changed_when: false
+
+    # Pinned (-e deploy_release_tag) is a legitimate state, for a rollback or
+    # debugging, but a consistent one: the timer is off and the tag a release.
+    - name: "Deploys: follows the moving tag with the auto-update timer on, or is pinned with it off"
+      vars:
+        verify_timer_on: >-
+          {{ 'UnitFileState=enabled' in verify_timer.stdout_lines and 'ActiveState=active' in verify_timer.stdout_lines }}
+        verify_timer_off: >-
+          {{ 'UnitFileState=enabled' not in verify_timer.stdout_lines and 'ActiveState=active' not in verify_timer.stdout_lines }}
+      ansible.builtin.assert:
+        that: >-
+          (verify_unit_follows | bool and verify_unit_image == app_image ~ ':' ~ deploy_release_follow and verify_timer_on)
+          or (not verify_unit_follows | bool and verify_unit_image is search(':v[0-9]+\.[0-9]+\.[0-9]+') and verify_timer_off)
+        success_msg: >-
+          {{ ('follows ' ~ deploy_release_follow ~ ', auto-update timer on') if verify_unit_follows | bool
+             else ('PINNED to ' ~ verify_unit_image ~ ': no automatic deploys until a deploy without deploy_release_tag') }}
+        fail_msg: >-
+          unit: {{ verify_unit_image }} ({{ 'AutoUpdate=registry' if verify_unit_follows | bool else 'no AutoUpdate' }}),
+          timer: {{ verify_timer.stdout_lines | join(' ') }};
+          want {{ app_image }}:{{ deploy_release_follow }} with the timer on, or a pinned release with it off
+
+    # Podman's own comparison: the running container's image against the
+    # followed tag's digest on the registry. pending = the tag has moved and
+    # the next timer run will deploy it.
+    - name: "Deploys: ask Podman whether the followed tag has moved"
+      ansible.builtin.command: podman auto-update --dry-run --format {{ '{{.Unit}},{{.Image}},{{.Updated}}' }}
+      register: verify_autoupdate
+      changed_when: false
+      when: verify_unit_follows | bool
+
+    - name: "Deploys: the API runs the followed tag's current image"
+      ansible.builtin.assert:
+        that: (app_name ~ '.service,' ~ verify_unit_image ~ ',false') in verify_autoupdate.stdout_lines
+        success_msg: "{{ verify_unit_image }} is up to date"
+        fail_msg: >-
+          podman auto-update --dry-run says {{ verify_autoupdate.stdout_lines | join('; ') }}:
+          the timer hasn't deployed the newest image yet (or failed to: journalctl _SYSTEMD_USER_UNIT=podman-auto-update.service)
+      when: verify_unit_follows | bool
 
     # podman top's huser: the host uid of the API's process.
     - name: "Container: read the API process's host uid"

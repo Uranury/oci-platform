@@ -107,7 +107,7 @@ plain Ubuntu, and checks the result. Timings are from the 2026-12-05 run:
 | 6 | Ansible on staging-db: hardening, firewall, PostgreSQL, empty `appdb` | 3:51 |
 | 7 | `tofu apply`: the temporary public IP is removed | 15:53 |
 | 8 | Restore production's newest dump into `appdb` | 16:02 |
-| 9 | Ansible on staging-app: nginx, the API container (newest `v*` release tag) | 16:22 |
+| 9 | Ansible on staging-app: nginx, the API container (then the newest `v*` release tag; now it follows `latest`) | 16:22 |
 | 10 | Ansible on both again: must change nothing, runs every smoke test | 28:46 |
 | 11 | `tofu plan -detailed-exitcode`: must show no drift | 36:42 |
 | 12 | List the running VMs as OCI sees them | 36:48 |

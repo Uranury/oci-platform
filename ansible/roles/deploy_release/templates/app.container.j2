@@ -1,15 +1,27 @@
 # {{ ansible_managed }}
 # Quadlet unit: the user generator turns it into {{ app_name }}.service, a user
 # unit of {{ app_name }} (systemctl --user, started at boot through linger).
-# Written by the deploy_release role: the tag changes with each deploy.
+# Written by the deploy_release role.
 [Unit]
-Description=tsis1Linux workout tracker (Overlift), {{ deploy_release_unit_tag }}
+Description=tsis1Linux workout tracker (Overlift), {{ ('pinned to ' if deploy_release_pinned | bool else 'follows ') ~ deploy_release_id }}
 
 [Container]
 ContainerName={{ app_name }}
-Image={{ app_image }}:{{ deploy_release_unit_tag }}
-# Pulled by deploy_release before the unit names it; a restart never pulls.
+Image={{ deploy_release_ref }}
+{% if deploy_release_pinned | bool %}
+# Pinned (-e deploy_release_tag): pulled by deploy_release before the unit
+# names it; a restart never pulls, and podman-auto-update.timer is off.
 Pull=never
+{% else %}
+# Followed: podman-auto-update.timer pulls the tag when it moves on the
+# registry, restarts this unit and rolls back if the start fails.
+AutoUpdate=registry
+{% endif %}
+# The API sends READY=1 once it has migrated, reached the database and bound
+# its port (v1.40.0 on): the unit counts as started only then, and a start
+# that never gets there fails after TimeoutStartSec, which is what makes
+# deploy_release and auto-update roll back.
+Notify=true
 # container_network (group_vars/all/vars.yml). pasta: the container's own
 # namespace; the API binds {{ app_listen_host }}:{{ app_port }} inside it (env file) and
 # pasta publishes that port on the VM's loopback for nginx, splicing the

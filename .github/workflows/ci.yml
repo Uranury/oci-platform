@@ -264,7 +264,7 @@ jobs:
           echo "next=$next" >> "$GITHUB_OUTPUT"
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
-      # Annotated, so plain `git describe` (used by the deploy playbook) sees it.
+      # Annotated, so plain `git describe` sees it.
       - name: Create and push the tag
         if: steps.version.outputs.skip == 'false'
         env:
@@ -277,7 +277,8 @@ jobs:
 
   # Pushes the image to GHCR under the release version, sha-<short> and
   # latest. GITHUB_TOKEN is enough (no secret); the package is public, so
-  # the VMs pull without credentials. Deploys pin the version, never latest.
+  # the VMs pull without credentials. Staging follows latest; production
+  # follows stable, which promote.yml moves.
   # In the same run as the tag job on purpose: a tag pushed with
   # GITHUB_TOKEN doesn't start other workflows.
   publish:
