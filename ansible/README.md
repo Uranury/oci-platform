@@ -246,7 +246,15 @@ reaches into them and no credentials leave the laptop.
   15 minutes), or right away: `--tags deploy -e deploy_release_tag=v1.X.Y`
   pins it and turns the timer off. A pin survives reboots and stays until
   a deploy without `deploy_release_tag`, which follows again. Only releases
-  from v1.40.0 can be pinned (older images never send `READY=1`).
+  from v1.40.0 can be pinned (older images never send `READY=1`). Going
+  back past a release that added a migration works from v1.41.1 on: the
+  older release finds a schema newer than its own migrations, logs
+  "database schema is newer than this release" and runs on it (the
+  migrations are expand-then-contract). Older releases refuse such a
+  schema and never start, so the rollback itself is rolled back. A failed
+  migration is the exception: the database stays marked dirty and the API
+  stays down until `schema_migrations` is reset by hand
+  ([`migrations/README.md`](../migrations/README.md), gap 2 and its runbook).
 - **Checks:** `--tags verify` passes when the unit follows the expected tag
   with the timer on and `podman auto-update --dry-run` has nothing pending,
   or when it is pinned to a release with the timer off (it says so).

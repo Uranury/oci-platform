@@ -55,9 +55,12 @@ system), so read the part about the area you're changing first.
      drop or rename what the old code reads only in a later one. Production
      updates itself (Podman auto-update, see `ansible/README.md`), and a
      rollback puts the previous image back but never undoes a migration, so
-     for a while the old binary runs on the new schema. There is no dump
-     right before an update either; the nightly off-site dump is the
-     safety net.
+     for a while the old binary runs on the new schema. At startup it sees
+     a schema newer than its own migrations, logs a warning and runs on it
+     (`internal/db.Migrate`), so a contract step in that window would break
+     it. There is no dump right before an update either; the nightly
+     off-site dump is the safety net. [`migrations/README.md`](migrations/README.md) has
+     the failure cases, the known gaps and the runbook.
    - Build screens from the shared components in `web/src/ui/`.
 4. Add or update tests for what you changed.
 5. Run the same checks CI runs:
