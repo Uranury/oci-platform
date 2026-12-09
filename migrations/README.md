@@ -13,7 +13,7 @@ How Overlift's database migrations behave in production now that releases deploy
 
 ## Scenarios
 
-What should happen in each case, and whether it does today. "No" rows are the open gaps below. "Previous release" is the one that ran before; v1.41.1 is #71's release.
+What should happen in each case, and whether it does today. "No" rows are the open gaps below (gap 1 is closed, gap 5 is by design). "Previous release" is the one that ran before; v1.41.1 is #71's release.
 
 | # | Scenario | Intended behaviour | Today | Met |
 |---|---|---|---|---|
@@ -29,7 +29,7 @@ What should happen in each case, and whether it does today. "No" rows are the op
 | 10 | Promote or pin a release older than v1.41.1 back past any migration | Not supported: it refuses to start, auto-update keeps the newer release | As intended | Yes |
 | 11 | A promoted migration destroys data that turns out to be needed | Restore from a dump taken just before it ran | The newest dump is the nightly one: up to a day of data lost, unless a dump was taken by hand before promoting | **No** (gap 4) |
 | 12 | A migration applied cleanly but is wrong | An operator undoes it with its down file, after a dump, or ships a fix forward | As intended (manual; runbook) | Yes |
-| 13 | A migration that fails on production's data | Fails on staging first, before anyone promotes it | As intended, against production's data as of staging's last rebuild (`rebuild.sh` restores the newest dump) | Yes |
+| 13 | A migration that fails on production's data | Fails on staging first, before anyone promotes it | Only if staging was rebuilt recently and the release ran there before the promote; neither is enforced | **No** (gap 6) |
 | 14 | Any down migration | Never runs on its own | As intended | Yes |
 
 ## Gaps
@@ -50,7 +50,7 @@ What should happen in each case, and whether it does today. "No" rows are the op
 
 The same happens with a manual `--tags deploy` (its `/healthz` rollback ends on the same refusal) and on staging.
 
-**Likelihood:** low. Every release runs on staging first, against a copy of production's data restored by `rebuild.sh`, so a migration that fails on production's data fails there before anyone promotes it. It's still the one migration failure that needs a person on production.
+**Likelihood:** low, as long as staging sees the migration first on recent production data: a migration that fails on production's data then fails there before anyone promotes it. That isn't enforced (gap 6). It's the one migration failure that needs a person on production.
 
 **What would close it:** make "newer and dirty" mean exactly "that migration didn't apply", then let the previous release reset it:
 - a CI check over `migrations/*.up.sql` that refuses `BEGIN`, `COMMIT`, `CONCURRENTLY` and other statements that can't run in a transaction, so every file stays atomic;
@@ -107,6 +107,21 @@ R3 waits until R2 has run on production long enough that you won't roll back pas
 
 By design, not a bug: down migrations can lose data (dropping a column throws away what was written to it), and the release that has the down file is the one that just failed. To undo a migration that applied cleanly but is wrong, run its down file by hand (runbook below), after a dump. Usually the better fix is forward: a new migration in a new release.
 
+### 6. Staging only catches what it has seen
+
+**What happens:** staging is the main defence against gaps 2 and 4: it follows `latest`, so every release migrates staging's database before anyone promotes it. Two things weaken that:
+- **Staging's data is as old as its last rebuild.** It only gets production's data when `infra/staging/rebuild.sh` restores production's newest dump. A migration that trips over rows written since then (a new `NOT NULL` with a few old nulls on production, a unique index over duplicates) passes on staging and fails on production.
+- **Nothing ties a promote to staging.** The Promote workflow checks that the tag is a release from v1.40.0 on and that GHCR has it for both platforms. It doesn't know whether staging ran it, or whether staging is up at all: nothing reaches staging from GitHub, by design.
+
+**Likelihood:** depends on habit: low right after a rebuild, growing with staging's age and with how much production data the migration touches.
+
+**What would close it:**
+- a procedure (now): before promoting a release that adds a migration, rebuild staging (or at least restore production's newest dump into it) and check that the release ran there: `ansible-playbook -i inventory-staging/hosts.yml site.yml --tags verify` says it follows `latest` and is up to date;
+- a cheaper refresh (planned): reload only staging's database from production's newest dump instead of rebuilding both VMs, the planned `restore_replace` pointed at staging;
+- real gating (later, only if the procedure proves easy to forget): the Promote workflow checks a record staging publishes ("vX.Y.Z ran here, verify passed"), without opening anything inbound to staging.
+
+**Status:** open; the procedure is in the checklist below.
+
 ## Runbook
 
 **The API won't start; its journal says the schema is dirty** (gap 2). On main-db, via mainapp:
@@ -124,4 +139,9 @@ By design, not a bug: down migrations can lose data (dropping a column throws aw
 3. Apply the migration's down file from that release's tag: `git show vX.Y.Z:migrations/0000nn_….down.sql`, run with `sudo -u postgres psql appdb` on main-db, then `UPDATE schema_migrations SET version = <nn - 1>, dirty = false`.
 4. Restart the API, check `--tags verify`, and follow again once a fixed release is out.
 
-**Before promoting a release with a contract or data-changing migration:** take an off-site dump by hand (gap 4), and check `git diff <stable's tag>..<new tag> -- migrations/` for anything that isn't expand-only.
+**Before promoting a release that adds migrations** (`git diff <stable's tag>..<new tag> --stat -- migrations/` lists them):
+
+1. Check the new files for anything that isn't expand-only (gap 3).
+2. Refresh staging with production's newest dump (`infra/staging/rebuild.sh`) and make sure the release ran there: staging's `--tags verify` passes, following `latest` at that release or newer (gap 6).
+3. For a contract or data-changing migration, take an off-site dump by hand and check that it arrived (gap 4).
+4. Promote.
