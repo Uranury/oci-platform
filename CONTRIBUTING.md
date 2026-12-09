@@ -36,7 +36,7 @@ forwards API calls to :8080):
 cd web && npm ci && npm run dev   # http://localhost:5173
 ```
 
-The [README](README.md) covers configuration, [`docs/API.md`](docs/API.md) the full API.
+The [README](README.md) covers configuration and the full API.
 [`CLAUDE.md`](CLAUDE.md) explains how the code is laid out and the conventions
 it follows (repo/service/handler layers, transactions, auth, the design
 system), so read the part about the area you're changing first.
