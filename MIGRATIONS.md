@@ -1,0 +1,116 @@
+# Schema migrations: how they run, what can go wrong, and the gaps
+
+How Overlift's database migrations behave in production now that releases deploy themselves (Podman auto-update, `ansible/README.md` "Automatic deploys"), which failures are covered, and which are known gaps. Each gap says what happens, how likely it is, what keeps it in check today, and what would close it.
+
+## How migrations run
+
+- Migrations are numbered `.up.sql`/`.down.sql` pairs in `migrations/`, embedded in the binary. Every release migrates the database to its own newest migration at startup (`internal/db.Migrate`, golang-migrate), before the database ping, the seed and the listener. Only then does it send `READY=1`.
+- golang-migrate records the state in `schema_migrations` (one row: `version`, `dirty`). It sets `dirty = true` before running a file and `false` after it succeeds.
+- Each file is sent to Postgres in one `Exec`, which Postgres runs as one implicit transaction. So a file applies completely or not at all, as long as it contains no `BEGIN`/`COMMIT` of its own and nothing that can't run in a transaction (`CREATE INDEX CONCURRENTLY`, `ALTER TYPE … ADD VALUE` before Postgres 12, `VACUUM`). All 11 migrations so far are atomic.
+- Down migrations are never run automatically: not by the app, not by auto-update, not by `deploy_release`.
+- A release that fails before `READY=1` (a failed migration included) fails its start. Auto-update, or `deploy_release`, then puts the previous release back. That one starts on whatever schema the failed one left behind.
+- The rule that makes that work: migrations are **expand, then contract** (`CONTRIBUTING.md`). A migration only adds what older code ignores; removing or changing something waits until no release you might roll back to still uses it.
+
+## What happens, case by case
+
+| Database at startup | Behaviour (from #71) |
+|---|---|
+| Behind the release | Migrates, starts |
+| At the release's version | Starts |
+| Newer, clean (a rollback) | Logs `database schema is newer than this release`, starts, schema untouched |
+| Newer, dirty | Refuses to start (gap 2) |
+| A migration fails | Refuses to start; the database is left dirty at that version (gap 2) |
+
+## Gaps
+
+### 1. An older release refused any newer schema (closed by #71)
+
+**What happened:** golang-migrate's `Up()` first looks the database's version up among the binary's own migrations, and fails with `no migration found for version N` if it isn't there. Once a release had applied a migration, every older release refused to start: auto-update's rollback, a promote back and a pin all looped back to the newer release.
+
+**Status:** fixed in #71 (v1.41.1). A newer schema that isn't dirty is logged and left alone. Rollbacks across a migration work from v1.41.1 on, not to older releases.
+
+### 2. A failed migration takes the API down until someone fixes `schema_migrations`
+
+**What happens:**
+1. Release N+1's migration `000012` fails, for example on data production has and the test data didn't. Postgres rolls the file back, so the schema is still at 11, but `schema_migrations` says `12, dirty`.
+2. Release N+1 never sends `READY=1`. Auto-update rolls back to release N.
+3. Release N sees `12, dirty`: newer than its own migrations, and dirty. It refuses to start, on purpose, because from the outside a dirty version could be a half-applied migration.
+4. Auto-update has nothing left to roll back to. **The API is down** until someone resets `schema_migrations` by hand (runbook below). No data is lost.
+
+The same happens with a manual `--tags deploy` (its `/healthz` rollback ends on the same refusal) and on staging.
+
+**Likelihood:** low. Every release runs on staging first, against a copy of production's data restored by `rebuild.sh`, so a migration that fails on production's data fails there before anyone promotes it. It's still the one migration failure that needs a person on production.
+
+**What would close it:** make "newer and dirty" mean exactly "that migration didn't apply", then let the previous release reset it:
+- a CI check over `migrations/*.up.sql` that refuses `BEGIN`, `COMMIT`, `CONCURRENTLY` and other statements that can't run in a transaction, so every file stays atomic;
+- in `db.Migrate`: if the database is dirty at a version newer than the binary's newest migration, set it to that newest version, not dirty, log it at ERROR, and start. Because every file is atomic, the failed migration changed nothing, and the previous release is back on the schema it knows.
+
+A file that really can't be atomic (a concurrent index on a big table) would then need its own migration and a manual step, which the CI check makes explicit.
+
+**Status:** open. Runbook below until then.
+
+### 3. A rollback past a migration that broke the rule fails quietly, on requests
+
+**What happens:** #71 trusts expand-then-contract. If a migration renames or drops something in one step (say `RENAME COLUMN weight TO weight_kg`) and a rollback then goes back past it, the older release starts, sends `READY=1` and passes `/healthz`, then fails with 500s on every request that touches `weight`. Auto-update doesn't notice: `READY=1` means started, not working.
+
+Two ways to get there:
+- you promote an older release back (or pin one) after the rule-breaking migration ran;
+- the rule-breaking release migrates fine but fails later in its startup (seed, listener), and auto-update rolls back to the previous release on its own. Nobody chose this one.
+
+Before #71 the older release would have refused to start, but it refused every newer schema, so every rollback past any migration failed (gap 1).
+
+**Likelihood:** needs both a rule-breaking migration and a rollback past it. One person writes the migrations, the rule is in `CONTRIBUTING.md`, all 11 so far are expand-only, and staging runs every release first.
+
+**What would close it:** make the rule something the code checks:
+- a one-row table holding the oldest migration the schema still works with (`schema_compat.min_version`; its own migration is expand-only);
+- a contract migration raises it: `UPDATE schema_compat SET min_version = <n>`;
+- at startup, a binary whose newest migration is below `min_version` refuses (`schema needs migration <n> or newer`), so auto-update keeps the newer release, as it should;
+- the release that stops using something carries a marker migration of its own (an empty `0000nn_stop_reading_weight.up.sql`), because a code-only release has the same newest migration as the one before and couldn't be told apart. The contract migration then sets `min_version` to that marker.
+
+The contract sequence then looks like this (renaming `weight` to `weight_kg`):
+
+| Release | Migration | Code | Rolling back to the release before |
+|---|---|---|---|
+| R1, expand | add `weight_kg`, copy the data | writes both, reads `weight` | fine |
+| R2, switch | marker `0000nn_stop_reading_weight` | writes both, reads `weight_kg` | fine |
+| R3, contract | drop `weight`, `min_version` = R2's marker | `weight_kg` only | to R2 fine; to R1 refused at startup |
+
+R3 waits until R2 has run on production long enough that you won't roll back past it (a week, as with the native cleanup).
+
+**Status:** open, planned together with the first migration that needs a contract step (it's designed best against a real one).
+
+### 4. No dump right before a migration
+
+**What happens:** auto-update has no hook before an update, and the app doesn't dump before migrating. The newest copy of the data is the nightly off-site dump (01:00 UTC, kept 14 days) and main-db's own nightly local dump. A migration that destroys data (a contract step, or a mistaken `UPDATE`) can only be undone to the last nightly dump: up to a day of users' workouts.
+
+**Likelihood:** expand migrations don't destroy anything; only a contract step or a bug in a data migration can.
+
+**What would close it:**
+- a procedure (cheap, now): before promoting a release with a contract or data-changing migration, take an off-site dump by hand and wait for it to finish:
+  `ssh mainapp sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-offsite-backup.service`;
+- or in code: the app dumps before applying pending migrations. That needs `pg_dump` in the distroless image and somewhere to put the dump; much more work than the procedure.
+
+**Status:** open; the procedure is the intended answer.
+
+### 5. Down migrations are manual only
+
+By design, not a bug: down migrations can lose data (dropping a column throws away what was written to it), and the release that has the down file is the one that just failed. To undo a migration that applied cleanly but is wrong, run its down file by hand (runbook below), after a dump. Usually the better fix is forward: a new migration in a new release.
+
+## Runbook
+
+**The API won't start; its journal says the schema is dirty** (gap 2). On main-db, via mainapp:
+
+1. Look at the state: `sudo -u postgres psql appdb -c 'SELECT version, dirty FROM schema_migrations'`. Expect the failed migration's number, `dirty = t`.
+2. Make sure the schema is at the version before it: the failed file's changes should be absent (e.g. `\d <table>` for the column it adds). If they're partly there, the file wasn't atomic: stop and repair by hand.
+3. Reset: `sudo -u postgres psql appdb -c 'UPDATE schema_migrations SET version = <previous>, dirty = false'` (golang-migrate's `force <previous>`).
+4. Restart the API: `ssh mainapp sudo systemctl --user --machine=tsis1linux@ restart tsis1linux.service`. The previous release starts on the schema it knows.
+5. Stop production from retrying the broken release: if it came through `stable`, promote the previous release again (or pin it). Fix the migration and ship a new release.
+
+**Undo a migration that applied but is wrong** (gap 5):
+
+1. Take an off-site dump (gap 4's command) and check it arrived.
+2. Pin the previous release (`--tags deploy -e deploy_release_tag=vX.Y.Z`), which starts on the newer schema (#71).
+3. Apply the migration's down file from that release's tag: `git show vX.Y.Z:migrations/0000nn_….down.sql`, run with `sudo -u postgres psql appdb` on main-db, then `UPDATE schema_migrations SET version = <nn - 1>, dirty = false`.
+4. Restart the API, check `--tags verify`, and follow again once a fixed release is out.
+
+**Before promoting a release with a contract or data-changing migration:** take an off-site dump by hand (gap 4), and check `git diff <stable's tag>..<new tag> -- migrations/` for anything that isn't expand-only.

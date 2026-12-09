@@ -251,7 +251,10 @@ reaches into them and no credentials leave the laptop.
   older release finds a schema newer than its own migrations, logs
   "database schema is newer than this release" and runs on it (the
   migrations are expand-then-contract). Older releases refuse such a
-  schema and never start, so the rollback itself is rolled back.
+  schema and never start, so the rollback itself is rolled back. A failed
+  migration is the exception: the database stays marked dirty and the API
+  stays down until `schema_migrations` is reset by hand
+  ([`MIGRATIONS.md`](../MIGRATIONS.md), gap 2 and its runbook).
 - **Checks:** `--tags verify` passes when the unit follows the expected tag
   with the timer on and `podman auto-update --dry-run` has nothing pending,
   or when it is pinned to a release with the timer off (it says so).
