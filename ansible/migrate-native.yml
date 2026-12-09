@@ -138,13 +138,18 @@
         state: started
       when: migrate_fresh_dump | bool and migrate_native_backup.stat.exists
 
+    # The way back copies root/. onto /, and cp -a gives / root's own owner
+    # and mode: so root is 0755 like /, and its parent keeps it private.
     - name: Create the archive
       ansible.builtin.file:
-        path: "{{ migrate_archive }}/root"
+        path: "{{ item.path }}"
         state: directory
         owner: root
         group: root
-        mode: "0700"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ migrate_archive }}", mode: "0700" }
+        - { path: "{{ migrate_archive }}/root", mode: "0755" }
 
     - name: Archive the native setup
       ansible.builtin.shell: |
