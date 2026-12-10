@@ -141,6 +141,24 @@ function compare(type: TrackingType, a: WorkoutSet, b: WorkoutSet): number {
   return 0;
 }
 
+// The session's top set on an exercise, by the same ranking as "better than
+// last time": "82.5 kg × 8", "BW + 15 × 6", "1:30", "400 m". Null for no sets.
+export function topSet(type: TrackingType, sets: WorkoutSet[]): string | null {
+  const s = best(type, sets);
+  if (!s) return null;
+  const w = s.weight_kg != null && s.weight_kg > 0 ? fmtWeight(s.weight_kg) : null;
+  switch (type) {
+    case "weight_reps":
+      return `${w ?? 0} kg × ${s.reps ?? "?"}`;
+    case "bodyweight_reps":
+      return w ? `BW + ${w} × ${s.reps ?? "?"}` : `BW × ${s.reps ?? "?"}`;
+    case "duration":
+      return s.duration_seconds != null ? fmtDuration(s.duration_seconds) + (w ? ` @ ${w} kg` : "") : "?";
+    case "distance":
+      return s.distance_m != null ? `${fmtWeight(s.distance_m)} m` + (w ? ` @ ${w} kg` : "") : "?";
+  }
+}
+
 function best(type: TrackingType, sets: WorkoutSet[]): WorkoutSet | null {
   return sets.reduce<WorkoutSet | null>((top, s) => (!top || compare(type, s, top) > 0 ? s : top), null);
 }
