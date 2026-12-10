@@ -3,7 +3,7 @@
   import { api, ApiError } from "../lib/api";
   import { flash } from "../lib/flash";
   import { code, fmtClock, fmtDay, fmtSession, toLocalInput } from "../lib/format";
-  import { chip } from "../lib/sets";
+  import { chip, topSet } from "../lib/sets";
   import type {
     Exercise,
     ExerciseOptions,
@@ -757,7 +757,9 @@
     {title}
     started={workout.performed_at}
     finished={workout.finished_at}
-    route={cards.flatMap((c, i) => (c.sets.length ? [{ code: code(i), name: c.name, sets: c.sets.length }] : []))}
+    route={cards.flatMap((c, i) =>
+      c.sets.length ? [{ code: code(i), name: c.name, top: topSet(c.type, c.sets) ?? "" }] : [],
+    )}
     sets={workout.sets}
     ondone={() => {
       flash(finished!.message);
