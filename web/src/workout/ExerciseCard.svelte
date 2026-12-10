@@ -1,13 +1,12 @@
 <script lang="ts">
   import { untrack, type Snippet } from "svelte";
   import { fmtLast, fmtSets, fmtTarget } from "../lib/format";
-  import { FIELDS, chip, overlifted, prefill, suspicious, toBody, type Values } from "../lib/sets";
+  import { FIELDS, beatLastTime, chip, prefill, suspicious, toBody, type Values } from "../lib/sets";
   import type { Plan, Previous, SetBody, TrackingType, WorkoutSet } from "../lib/types";
   import BiroRing from "../ui/BiroRing.svelte";
   import BiroTick from "../ui/BiroTick.svelte";
   import Button from "../ui/Button.svelte";
   import Notice from "../ui/Notice.svelte";
-  import OverMark from "../ui/OverMark.svelte";
   import Stepper from "../ui/Stepper.svelte";
   import Route, { type Line, type Stop } from "./Route.svelte";
 
@@ -69,17 +68,18 @@
   // Dashed placeholders for the planned sets still to come after the next one.
   const later = $derived(Math.max(0, target - nextNo));
 
-  // Today's best set beats last session's: the red coach's note by the name.
-  // It is drawn with the pen only when earned while the screen is open.
-  const over = $derived(overlifted(type, sets, last?.sets));
-  let overFresh = $state(false);
-  let wasOver = untrack(() => over);
+  // How today's best set beats last session's ("+2.5 kg"), in red beside the
+  // last-time line it's measured against. Inked in only when earned while the
+  // screen is open.
+  const gain = $derived(beatLastTime(type, sets, last?.sets));
+  let gainFresh = $state(false);
+  let hadGain = untrack(() => gain);
   $effect(() => {
-    if (over && !wasOver) {
-      overFresh = true;
-      setTimeout(() => (overFresh = false), 700); // drawn once, not on every expand
+    if (gain && gain !== hadGain) {
+      gainFresh = true;
+      setTimeout(() => (gainFresh = false), 600); // inked once, not on every expand
     }
-    wasOver = over;
+    hadGain = gain;
   });
 
   // Fresh values whenever what the form is for changes: another exercise
@@ -142,12 +142,12 @@
     <div class="headrow">
       {#if active}
         <header class="head">
-          <h2 id="ex-{code}"><span class="code">{code}</span>{name}{#if over}<OverMark fresh={overFresh} />{/if}</h2>
+          <h2 id="ex-{code}"><span class="code">{code}</span>{name}</h2>
           {#if plan}<span class="target">{fmtTarget(plan)}</span>{/if}
         </header>
       {:else}
         <button type="button" class="head toggle" onclick={onactivate} aria-expanded="false">
-          <h2 id="ex-{code}"><span class="code">{code}</span>{name}{#if over}<OverMark fresh={overFresh} />{/if}</h2>
+          <h2 id="ex-{code}"><span class="code">{code}</span>{name}</h2>
           <span class="count">{target ? `${done} / ${target}` : `${done} set${done === 1 ? "" : "s"}`}</span>
         </button>
       {/if}
@@ -158,7 +158,10 @@
       <p class="today">Today <b>{fmtSets(sets)}</b></p>
     {/if}
     {#if last}
-      <p class="meta">{fmtLast(last.performed_at)} <b>{fmtSets(last.sets)}</b></p>
+      <p class="meta">
+        {fmtLast(last.performed_at)} <b>{fmtSets(last.sets)}</b>{#if gain}
+          <span class="gain" class:fresh={gainFresh}><span class="sr-only">Today beats it by</span> {gain}</span>{/if}
+      </p>
     {:else if active}
       <p class="meta">First time logging this</p>
     {/if}
@@ -351,6 +354,37 @@
   }
   .note {
     text-transform: none;
+  }
+  /* Red: progress (DESIGN.md). Than last time only, never a record. */
+  .gain {
+    margin-left: 6px;
+    color: var(--red);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .gain.fresh {
+    animation: ink-in 420ms var(--ease) both;
+  }
+  @keyframes ink-in {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+    to {
+      clip-path: inset(0 0 0 0);
+    }
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .gain.fresh {
+      animation: none;
+    }
   }
 
   .chips {

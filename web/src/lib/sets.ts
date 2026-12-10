@@ -145,10 +145,25 @@ function best(type: TrackingType, sets: WorkoutSet[]): WorkoutSet | null {
   return sets.reduce<WorkoutSet | null>((top, s) => (!top || compare(type, s, top) > 0 ? s : top), null);
 }
 
-// Whether today's best set beats last session's best: heavier, or more reps
-// at the same weight, or longer / further. The "overlift" the app is named for.
-export function overlifted(type: TrackingType, today: WorkoutSet[], last: WorkoutSet[] | undefined): boolean {
+// How today's best set beats last session's best, as the difference in the
+// measure that decides it: "+2.5 kg", "+2 reps", "+0:15", "+200 m". Null
+// when it doesn't beat it (or there's nothing to compare). Only ever "than
+// last time": an all-time record is a different thing.
+export function beatLastTime(type: TrackingType, today: WorkoutSet[], last: WorkoutSet[] | undefined): string | null {
   const a = best(type, today);
   const b = best(type, last ?? []);
-  return !!a && !!b && compare(type, a, b) > 0;
+  if (!a || !b) return null;
+  for (const key of RANK[type]) {
+    const d = (a[key] ?? 0) - (b[key] ?? 0);
+    if (d < 0) return null;
+    if (d > 0) return "+" + GAIN[key](d);
+  }
+  return null;
 }
+
+const GAIN: Record<Measure, (d: number) => string> = {
+  weight_kg: (d) => `${fmtWeight(d)} kg`,
+  reps: (d) => `${d} rep${d === 1 ? "" : "s"}`,
+  duration_seconds: (d) => fmtDuration(d),
+  distance_m: (d) => `${fmtWeight(d)} m`,
+};
