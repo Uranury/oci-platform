@@ -161,20 +161,33 @@ const MaxAutoFinishAge = 12 * time.Hour
 // MaxAutoFinishAge ago or is dated in the future, rather than storing a
 // duration that's wrong. Calling it again changes nothing, so reopening an
 // old workout to fix a typo doesn't stretch its duration.
-func (s *WorkoutService) FinishWorkout(ctx context.Context, userID, id uuid.UUID) (*models.Workout, error) {
+func (s *WorkoutService) FinishWorkout(ctx context.Context, userID, id uuid.UUID) (*models.FinishedWorkout, error) {
 	w, err := s.getWorkout(ctx, userID, id)
 	if err != nil {
 		return nil, err
 	}
+	done := &models.FinishedWorkout{Workout: *w, Records: []models.Record{}}
 	now := time.Now()
 	if age := now.Sub(w.PerformedAt); w.FinishedAt != nil || age < 0 || age > MaxAutoFinishAge {
-		return w, nil
+		return done, nil
 	}
 	w.FinishedAt = &now
 	if err := s.workouts.Update(ctx, w); err != nil {
 		return nil, err
 	}
-	return w, nil
+	done.Workout = *w
+	// This call finished it, so the recap shows next: its records, today's
+	// sets against the bests from workouts dated before it.
+	sets, err := s.sets.ListByWorkout(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	bests, err := s.sets.ListBests(ctx, userID, id, w.PerformedAt)
+	if err != nil {
+		return nil, err
+	}
+	done.Records = models.FindRecords(sets, bests)
+	return done, nil
 }
 
 func (s *WorkoutService) DeleteWorkout(ctx context.Context, userID, id uuid.UUID) error {

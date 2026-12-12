@@ -23,9 +23,9 @@
     started: string;
     finished: string;
     // top: the session's top set on it ("82.5 kg × 8"). record: the record
-    // set, when it set one, and gain: by how much it beats the previous best
-    // ("+2.5 kg", "+2 reps"). Always there: a first time is never a record,
-    // so every record has an earlier best it beat.
+    // set, when it set one, and gain: what it beat and by how much ("+2.5 kg
+    // on best", "+1 rep at 97.5 kg"). Always there: a first time is never a
+    // record, so every record beat something earlier.
     route: { code: string; name: string; top: string; record?: { set: string; gain: string } }[];
     sets: WorkoutSet[];
     ondone: () => void;
@@ -183,7 +183,7 @@
               <span class="tag">Overlift</span>
               <span class="sr-only">All-time best{r.record.set !== r.top ? `: ${r.record.set}` : ""}</span>
               {#if r.record.set !== r.top}<b class="what" aria-hidden="true">{r.record.set}</b>{/if}
-              <span class="gain">{r.record.gain} on best</span>
+              <span class="gain">{r.record.gain}</span>
             </p>
           {/if}
         </li>

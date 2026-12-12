@@ -88,3 +88,27 @@ JOIN exercises e ON e.id = s.exercise_id
 LEFT JOIN workout_exercises we ON we.workout_id = s.workout_id AND we.exercise_id = s.exercise_id
 WHERE w.user_id = @user_id AND w.performed_at >= @from_at AND w.performed_at < @to_at
 ORDER BY w.performed_at, w.id, we.position, we.id, s.created_at, s.id;
+
+-- name: ListBests :many
+-- The user's bests before a workout, for the exercises on its list: one row
+-- per exercise and weight (a bodyweight set without added weight is 0 kg)
+-- with the most reps done at it, and the longest duration and furthest
+-- distance among its sets. A weight record is heavier than every weight
+-- here; a rep record is at a weight that is here, with more reps than any
+-- row at that weight or heavier. Sets from this workout and from workouts
+-- dated after it don't count, so reopening an old workout compares it with
+-- what came before it. 0 means none: the table's CHECKs keep real reps,
+-- durations and distances above 0.
+SELECT s.exercise_id,
+    coalesce(s.weight_kg, 0)::numeric AS weight_kg,
+    coalesce(max(s.reps), 0)::int AS best_reps,
+    coalesce(max(s.duration_seconds), 0)::int AS best_duration_seconds,
+    coalesce(max(s.distance_m), 0)::numeric AS best_distance_m
+FROM workout_sets s
+JOIN workouts w ON w.id = s.workout_id
+WHERE w.user_id = @user_id
+    AND w.id <> @workout_id
+    AND w.performed_at < @before
+    AND s.exercise_id IN (SELECT we.exercise_id FROM workout_exercises we WHERE we.workout_id = @workout_id)
+GROUP BY s.exercise_id, coalesce(s.weight_kg, 0)
+ORDER BY s.exercise_id, weight_kg;

@@ -223,6 +223,35 @@ type PreviousSession struct {
 	Sets        []WorkoutSet `json:"sets"`
 }
 
+// FinishedWorkout is the answer to finishing a workout: the workout (JSON
+// kept flat) and the all-time records it set, for the recap. Records are
+// only worked out by the call that finishes it; an empty list otherwise.
+type FinishedWorkout struct {
+	Workout
+	Records []Record `json:"records"`
+}
+
+// ExerciseBests is the user's all-time bests for one exercise before a
+// workout: what a set has to beat to be a record. ByWeight is every weight
+// lifted with the most reps done at it, lightest first (for bodyweight
+// reps, the added weight, 0 without). DurationSeconds and DistanceM are the
+// longest and furthest, 0 when never logged. The client decides records
+// from these as each set is logged: a weight record is heavier than every
+// weight in ByWeight; a rep record is at a weight in it, with more reps
+// than any entry at that weight or heavier.
+type ExerciseBests struct {
+	ExerciseID      uuid.UUID    `json:"exercise_id"`
+	ByWeight        []WeightBest `json:"by_weight"`
+	DurationSeconds int          `json:"duration_seconds"`
+	DistanceM       float64      `json:"distance_m"`
+}
+
+// WeightBest is the most reps done at exactly WeightKg.
+type WeightBest struct {
+	WeightKg float64 `json:"weight_kg"`
+	Reps     int     `json:"reps"`
+}
+
 // ExportSet is one row of the history export: a set with its workout and
 // exercise spelled out, numbered within its exercise in that workout.
 type ExportSet struct {

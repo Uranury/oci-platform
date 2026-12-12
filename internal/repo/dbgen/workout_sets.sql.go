@@ -115,6 +115,71 @@ func (q *Queries) GetWorkoutSet(ctx context.Context, id uuid.UUID) (GetWorkoutSe
 	return i, err
 }
 
+const listBests = `-- name: ListBests :many
+SELECT s.exercise_id,
+    coalesce(s.weight_kg, 0)::numeric AS weight_kg,
+    coalesce(max(s.reps), 0)::int AS best_reps,
+    coalesce(max(s.duration_seconds), 0)::int AS best_duration_seconds,
+    coalesce(max(s.distance_m), 0)::numeric AS best_distance_m
+FROM workout_sets s
+JOIN workouts w ON w.id = s.workout_id
+WHERE w.user_id = $1
+    AND w.id <> $2
+    AND w.performed_at < $3
+    AND s.exercise_id IN (SELECT we.exercise_id FROM workout_exercises we WHERE we.workout_id = $2)
+GROUP BY s.exercise_id, coalesce(s.weight_kg, 0)
+ORDER BY s.exercise_id, weight_kg
+`
+
+type ListBestsParams struct {
+	UserID    uuid.UUID
+	WorkoutID uuid.UUID
+	Before    time.Time
+}
+
+type ListBestsRow struct {
+	ExerciseID          uuid.UUID
+	WeightKg            float64
+	BestReps            int
+	BestDurationSeconds int
+	BestDistanceM       float64
+}
+
+// The user's bests before a workout, for the exercises on its list: one row
+// per exercise and weight (a bodyweight set without added weight is 0 kg)
+// with the most reps done at it, and the longest duration and furthest
+// distance among its sets. A weight record is heavier than every weight
+// here; a rep record is at a weight that is here, with more reps than any
+// row at that weight or heavier. Sets from this workout and from workouts
+// dated after it don't count, so reopening an old workout compares it with
+// what came before it. 0 means none: the table's CHECKs keep real reps,
+// durations and distances above 0.
+func (q *Queries) ListBests(ctx context.Context, arg ListBestsParams) ([]ListBestsRow, error) {
+	rows, err := q.db.Query(ctx, listBests, arg.UserID, arg.WorkoutID, arg.Before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListBestsRow{}
+	for rows.Next() {
+		var i ListBestsRow
+		if err := rows.Scan(
+			&i.ExerciseID,
+			&i.WeightKg,
+			&i.BestReps,
+			&i.BestDurationSeconds,
+			&i.BestDistanceM,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExerciseHistory = `-- name: ListExerciseHistory :many
 WITH recent AS (
     SELECT w.id, w.performed_at

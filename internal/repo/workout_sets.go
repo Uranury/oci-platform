@@ -22,6 +22,10 @@ type WorkoutSet interface {
 	// recent workout dated before `before` that included it, skipping
 	// excludeWorkoutID. Sessions are ordered by exercise ID.
 	ListPrevious(ctx context.Context, userID, excludeWorkoutID uuid.UUID, before time.Time) ([]models.PreviousSession, error)
+	// ListBests returns the user's bests before `before` (excluding the
+	// workout itself) for the exercises on that workout's list, one entry
+	// per exercise with any history, ordered by exercise ID.
+	ListBests(ctx context.Context, userID, workoutID uuid.UUID, before time.Time) ([]models.ExerciseBests, error)
 	// ListHistory returns the user's most recent workouts (newest first, at
 	// most maxWorkouts) that include the exercise, each with its sets of it.
 	ListHistory(ctx context.Context, userID, exerciseID uuid.UUID, maxWorkouts int) ([]models.PreviousSession, error)
@@ -121,6 +125,27 @@ func (r *workoutSet) ListHistory(ctx context.Context, userID, exerciseID uuid.UU
 		}
 		last := &out[len(out)-1]
 		last.Sets = append(last.Sets, set)
+	}
+	return out, nil
+}
+
+func (r *workoutSet) ListBests(ctx context.Context, userID, workoutID uuid.UUID, before time.Time) ([]models.ExerciseBests, error) {
+	rows, err := r.q.ListBests(ctx, dbgen.ListBestsParams{UserID: userID, WorkoutID: workoutID, Before: before})
+	if err != nil {
+		return nil, translate(err)
+	}
+	// Rows come grouped by exercise: fold each run into one entry.
+	out := []models.ExerciseBests{}
+	for _, row := range rows {
+		if len(out) == 0 || out[len(out)-1].ExerciseID != row.ExerciseID {
+			out = append(out, models.ExerciseBests{ExerciseID: row.ExerciseID, ByWeight: []models.WeightBest{}})
+		}
+		b := &out[len(out)-1]
+		if row.BestReps > 0 { // duration and distance sets have no reps
+			b.ByWeight = append(b.ByWeight, models.WeightBest{WeightKg: row.WeightKg, Reps: row.BestReps})
+		}
+		b.DurationSeconds = max(b.DurationSeconds, row.BestDurationSeconds)
+		b.DistanceM = max(b.DistanceM, row.BestDistanceM)
 	}
 	return out, nil
 }
