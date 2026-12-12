@@ -42,3 +42,5 @@ sis5.md
 
 # Written by infra/staging (tofu apply): staging-app's ephemeral IP
 ansible/inventory-staging/group_vars/all/tofu.yml
+
+.DS_Store
