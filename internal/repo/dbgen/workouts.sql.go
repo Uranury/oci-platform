@@ -96,8 +96,18 @@ SELECT w.id, w.user_id, w.name, w.notes, w.performed_at, w.created_at, w.updated
     ), '{}')::text[] AS exercise_names
 FROM workouts w
 WHERE w.user_id = $1
-ORDER BY w.performed_at DESC
+    AND ($2::timestamptz IS NULL
+        OR (w.performed_at, w.id) < ($2::timestamptz, $3::uuid))
+ORDER BY w.performed_at DESC, w.id DESC
+LIMIT $4
 `
+
+type ListWorkoutsByUserParams struct {
+	UserID   uuid.UUID
+	BeforeAt *time.Time
+	BeforeID *uuid.UUID
+	MaxRows  int32
+}
 
 type ListWorkoutsByUserRow struct {
 	Workout       Workout
@@ -106,9 +116,18 @@ type ListWorkoutsByUserRow struct {
 }
 
 // Newest first, each with a summary for the history list: how many sets
-// were logged and which exercises, in the order first logged.
-func (q *Queries) ListWorkoutsByUser(ctx context.Context, userID uuid.UUID) ([]ListWorkoutsByUserRow, error) {
-	rows, err := q.db.Query(ctx, listWorkoutsByUser, userID)
+// were logged and which exercises, in the order first logged. Paged by
+// cursor (keyset): the next page passes the last row's performed_at and id
+// as before_at/before_id (both NULL for the first page), so rows added or
+// deleted meanwhile never shift a page. id breaks ties between workouts
+// started at the same instant.
+func (q *Queries) ListWorkoutsByUser(ctx context.Context, arg ListWorkoutsByUserParams) ([]ListWorkoutsByUserRow, error) {
+	rows, err := q.db.Query(ctx, listWorkoutsByUser,
+		arg.UserID,
+		arg.BeforeAt,
+		arg.BeforeID,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}

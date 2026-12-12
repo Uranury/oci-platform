@@ -148,7 +148,7 @@ exercise that isn't yours answers 404, the same as one that doesn't exist.
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/workouts` | Bearer | List your workouts, newest first, each with `set_count` and `exercises` (names, in order) |
+| GET | `/workouts?limit=&before_at=&before_id=` | Bearer | A page of your workouts, newest first, each with `set_count` and `exercises` (names, in order). `limit` defaults to 30, at most 100; the next page passes the last row's `performed_at` and `id` as `before_at`/`before_id` |
 | POST | `/workouts` | Bearer | Start a workout (`{"name"?, "notes"?, "performed_at"?}`; date defaults to now) |
 | GET | `/workouts/export?from=&to=&tz=` | Bearer | Your history as CSV, one row per set; `from`/`to` are inclusive days (`YYYY-MM-DD`) in the IANA zone `tz` |
 | GET | `/workouts/{id}` | Bearer | A workout with its exercise list (`exercises`, in order, with any plan targets) and its sets |
@@ -179,7 +179,7 @@ exercise that isn't yours answers 404, the same as one that doesn't exist.
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/bodyweight?limit=` | Bearer | Your latest weigh-ins, newest day first (default 30) |
+| GET | `/bodyweight?limit=&before=` | Bearer | A page of your weigh-ins, newest day first (`limit` default 30, at most 1000); the next page passes the last day shown as `before` |
 | PUT | `/bodyweight/{day}` | Bearer | Log or replace a day's weight: `{"weight_kg"}`; `day` is `YYYY-MM-DD` in your own time zone |
 | DELETE | `/bodyweight/{day}` | Bearer | Delete a day's weigh-in |
 

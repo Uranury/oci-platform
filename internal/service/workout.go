@@ -12,6 +12,14 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	// DefaultWorkoutLimit is how many workouts a list page holds unless asked.
+	DefaultWorkoutLimit = 30
+	// MaxWorkoutLimit caps a page: each row carries a summary (set count,
+	// exercise names) computed per workout.
+	MaxWorkoutLimit = 100
+)
+
 // ErrForbidden is returned when a workout or set exists but doesn't belong
 // to the requesting user — surfaced by handlers as 404, not 403, so as not
 // to leak whether the ID belongs to someone else.
@@ -47,8 +55,17 @@ func (s *WorkoutService) CreateWorkout(ctx context.Context, userID uuid.UUID, na
 	return w, nil
 }
 
-func (s *WorkoutService) ListWorkouts(ctx context.Context, userID uuid.UUID) ([]models.WorkoutSummary, error) {
-	return s.workouts.ListByUser(ctx, userID)
+// ListWorkouts returns a page of the user's workouts, newest first: from the
+// newest, or continuing after before (the last row of the previous page).
+// limit 0 means the default.
+func (s *WorkoutService) ListWorkouts(ctx context.Context, userID uuid.UUID, before *models.WorkoutCursor, limit int) ([]models.WorkoutSummary, error) {
+	switch {
+	case limit == 0:
+		limit = DefaultWorkoutLimit
+	case limit < 0 || limit > MaxWorkoutLimit:
+		return nil, models.ValidationError(fmt.Sprintf("limit must be between 1 and %d", MaxWorkoutLimit))
+	}
+	return s.workouts.ListByUser(ctx, userID, before, limit)
 }
 
 func (s *WorkoutService) getWorkout(ctx context.Context, userID, id uuid.UUID) (*models.Workout, error) {

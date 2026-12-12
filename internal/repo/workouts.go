@@ -12,8 +12,9 @@ import (
 type Workout interface {
 	Create(ctx context.Context, w *models.Workout) error
 	GetByID(ctx context.Context, id uuid.UUID) (*models.Workout, error)
-	// ListByUser returns the user's workouts newest first, with summaries.
-	ListByUser(ctx context.Context, userID uuid.UUID) ([]models.WorkoutSummary, error)
+	// ListByUser returns up to limit of the user's workouts newest first,
+	// with summaries: from the newest, or after before when it's set.
+	ListByUser(ctx context.Context, userID uuid.UUID, before *models.WorkoutCursor, limit int) ([]models.WorkoutSummary, error)
 	Update(ctx context.Context, w *models.Workout) error
 	Delete(ctx context.Context, id uuid.UUID) error
 }
@@ -54,8 +55,12 @@ func (r *workout) GetByID(ctx context.Context, id uuid.UUID) (*models.Workout, e
 	return &w, nil
 }
 
-func (r *workout) ListByUser(ctx context.Context, userID uuid.UUID) ([]models.WorkoutSummary, error) {
-	rows, err := r.q.ListWorkoutsByUser(ctx, userID)
+func (r *workout) ListByUser(ctx context.Context, userID uuid.UUID, before *models.WorkoutCursor, limit int) ([]models.WorkoutSummary, error) {
+	arg := dbgen.ListWorkoutsByUserParams{UserID: userID, MaxRows: int32(limit)} //nolint:gosec // capped by the service
+	if before != nil {
+		arg.BeforeAt, arg.BeforeID = &before.PerformedAt, &before.ID
+	}
+	rows, err := r.q.ListWorkoutsByUser(ctx, arg)
 	if err != nil {
 		return nil, translate(err)
 	}

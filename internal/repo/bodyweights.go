@@ -14,8 +14,9 @@ import (
 type Bodyweight interface {
 	// Upsert logs the day's weight, replacing an entry for the same day.
 	Upsert(ctx context.Context, userID uuid.UUID, day time.Time, kg float64) (*models.BodyweightEntry, error)
-	// List returns the user's latest entries, newest day first.
-	List(ctx context.Context, userID uuid.UUID, limit int) ([]models.BodyweightEntry, error)
+	// List returns up to limit of the user's entries, newest day first:
+	// from the latest, or from the day before `before` when it's set.
+	List(ctx context.Context, userID uuid.UUID, before *time.Time, limit int) ([]models.BodyweightEntry, error)
 	Delete(ctx context.Context, userID uuid.UUID, day time.Time) error
 }
 
@@ -42,9 +43,9 @@ func (r *bodyweight) Upsert(ctx context.Context, userID uuid.UUID, day time.Time
 	return &b, nil
 }
 
-func (r *bodyweight) List(ctx context.Context, userID uuid.UUID, limit int) ([]models.BodyweightEntry, error) {
+func (r *bodyweight) List(ctx context.Context, userID uuid.UUID, before *time.Time, limit int) ([]models.BodyweightEntry, error) {
 	rows, err := r.q.ListBodyweights(ctx, dbgen.ListBodyweightsParams{
-		UserID: userID, MaxRows: int32(limit), //nolint:gosec // capped by the service
+		UserID: userID, BeforeDay: before, MaxRows: int32(limit), //nolint:gosec // capped by the service
 	})
 	if err != nil {
 		return nil, translate(err)

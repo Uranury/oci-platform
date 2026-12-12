@@ -8,7 +8,11 @@ SELECT * FROM workouts WHERE id = @id;
 
 -- name: ListWorkoutsByUser :many
 -- Newest first, each with a summary for the history list: how many sets
--- were logged and which exercises, in the order first logged.
+-- were logged and which exercises, in the order first logged. Paged by
+-- cursor (keyset): the next page passes the last row's performed_at and id
+-- as before_at/before_id (both NULL for the first page), so rows added or
+-- deleted meanwhile never shift a page. id breaks ties between workouts
+-- started at the same instant.
 SELECT sqlc.embed(w),
     (SELECT count(*) FROM workout_sets s WHERE s.workout_id = w.id)::int AS set_count,
     coalesce((
@@ -22,7 +26,10 @@ SELECT sqlc.embed(w),
     ), '{}')::text[] AS exercise_names
 FROM workouts w
 WHERE w.user_id = @user_id
-ORDER BY w.performed_at DESC;
+    AND (sqlc.narg(before_at)::timestamptz IS NULL
+        OR (w.performed_at, w.id) < (sqlc.narg(before_at)::timestamptz, sqlc.narg(before_id)::uuid))
+ORDER BY w.performed_at DESC, w.id DESC
+LIMIT @max_rows;
 
 -- name: UpdateWorkout :one
 UPDATE workouts SET name = @name, notes = @notes, performed_at = @performed_at,

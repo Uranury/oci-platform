@@ -41,15 +41,25 @@ func (s *BodyweightService) Log(ctx context.Context, userID uuid.UUID, day strin
 	return s.repo.Upsert(ctx, userID, d, math.Round(kg*100)/100)
 }
 
-// List returns the latest entries, newest first; limit 0 means the default.
-func (s *BodyweightService) List(ctx context.Context, userID uuid.UUID, limit int) ([]models.BodyweightEntry, error) {
+// List returns a page of entries, newest first; limit 0 means the default.
+// before ("" for the first page) is the last day already shown, YYYY-MM-DD:
+// the page continues with the days before it.
+func (s *BodyweightService) List(ctx context.Context, userID uuid.UUID, before string, limit int) ([]models.BodyweightEntry, error) {
 	switch {
 	case limit == 0:
 		limit = DefaultBodyweightLimit
 	case limit < 0 || limit > MaxBodyweightLimit:
 		return nil, models.ValidationError("limit must be between 1 and 1000")
 	}
-	return s.repo.List(ctx, userID, limit)
+	var cursor *time.Time
+	if before != "" {
+		d, err := time.Parse(models.DayLayout, before)
+		if err != nil {
+			return nil, models.ValidationError("before must be a day, YYYY-MM-DD")
+		}
+		cursor = &d
+	}
+	return s.repo.List(ctx, userID, cursor, limit)
 }
 
 // Delete removes the day's entry; repo.ErrNotFound if there is none.

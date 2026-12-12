@@ -63,12 +63,28 @@ func (h *WorkoutHandler) CreateWorkout(c *gin.Context) {
 	c.JSON(http.StatusCreated, wo)
 }
 
+// ListWorkouts is a page of the user's workouts, newest first: ?limit=N
+// (default 30, at most 100) and, for the pages after the first, the cursor
+// ?before_at=<performed_at>&before_id=<id> of the last workout shown.
 func (h *WorkoutHandler) ListWorkouts(c *gin.Context) {
 	userID := c.MustGet(userIDKey).(uuid.UUID)
-	list, err := h.svc.ListWorkouts(c.Request.Context(), userID)
+	limit, ok := queryLimit(c)
+	if !ok {
+		return
+	}
+	var before *models.WorkoutCursor
+	if at, id := c.Query("before_at"), c.Query("before_id"); at != "" || id != "" {
+		t, errAt := time.Parse(time.RFC3339Nano, at)
+		u, errID := uuid.Parse(id)
+		if errAt != nil || errID != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "before_at (RFC 3339) and before_id (a workout id) go together"})
+			return
+		}
+		before = &models.WorkoutCursor{PerformedAt: t, ID: u}
+	}
+	list, err := h.svc.ListWorkouts(c.Request.Context(), userID, before, limit)
 	if err != nil {
-		_ = c.Error(err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not list workouts"})
+		_ = c.Error(err).SetMeta("workout")
 		return
 	}
 	if list == nil {

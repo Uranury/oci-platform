@@ -1,22 +1,24 @@
 <script lang="ts">
   import SideMenu from "../ui/SideMenu.svelte";
   import Bodyweight from "./Bodyweight.svelte";
+  import { isInProgress, workoutName as name } from "../progress/WorkoutList.svelte";
   import { onMount } from "svelte";
   import { api } from "../lib/api";
   import { takeFlash } from "../lib/flash";
-  import { fmtClock, fmtDay, fmtDaysAgo, fmtNames, fmtSession } from "../lib/format";
+  import { fmtClock, fmtDay, fmtDaysAgo, fmtNames } from "../lib/format";
   import type { Template, TemplateSummary, Workout, WorkoutSummary } from "../lib/types";
   import BiroRing from "../ui/BiroRing.svelte";
   import Button from "../ui/Button.svelte";
-  import Sheet from "../ui/Sheet.svelte";
   import TabBar from "../ui/TabBar.svelte";
   import Tally from "../ui/Tally.svelte";
   import Toast, { type ToastMsg } from "../ui/Toast.svelte";
 
   // How many templates the start sheet lists before linking to the rest.
   const SHOWN_TEMPLATES = 3;
-  // A workout without an end time counts as in progress for this long.
-  const IN_PROGRESS_HOURS = 12;
+  // The latest workouts Home loads (it lists none; the history is under
+  // Progress): enough for the in-progress one and this week's count
+  // (nobody trains 20 times a week).
+  const RECENT = 20;
 
   let workouts = $state<WorkoutSummary[] | null>(null);
   let templates = $state<TemplateSummary[]>([]);
@@ -25,8 +27,6 @@
   let starting = $state<string | null>(null); // what's being started: a template id or "empty"
   let toast = $state<ToastMsg | null>(null);
   let toastSeq = 0;
-  let deleting = $state<WorkoutSummary | null>(null); // asked before deleting
-  let busy = $state(false);
 
   function say(text: string, error = false) {
     toast = { id: ++toastSeq, text, error };
@@ -36,7 +36,7 @@
     loadError = null;
     try {
       const [w, t] = await Promise.all([
-        api<WorkoutSummary[]>("GET", "/workouts"),
+        api<WorkoutSummary[]>("GET", "/workouts?limit=" + RECENT),
         api<TemplateSummary[]>("GET", "/templates"),
       ]);
       workouts = w;
@@ -55,11 +55,7 @@
   });
 
   const now = new Date();
-  const inProgress = $derived(
-    workouts?.find(
-      (w) => !w.finished_at && now.getTime() - new Date(w.performed_at).getTime() < IN_PROGRESS_HOURS * 3600_000,
-    ) ?? null,
-  );
+  const inProgress = $derived(workouts?.find((w) => isInProgress(w, now)) ?? null);
   const lead = $derived(templates[0] ?? null);
   // The rows under the lead: the next templates, never the one already in
   // progress (Resume covers it), at most SHOWN_TEMPLATES - 1 of them.
@@ -88,21 +84,6 @@
     }
   }
 
-  const name = (w: { name?: string | null }) => w.name?.trim() || "Workout";
-
-  async function removeWorkout(w: WorkoutSummary) {
-    busy = true;
-    try {
-      await api("DELETE", `/workouts/${w.id}`);
-      workouts = workouts?.filter((x) => x.id !== w.id) ?? null;
-      deleting = null;
-      say(`Deleted “${name(w)}”`);
-    } catch (e) {
-      say(e instanceof Error ? e.message : "Couldn't delete the workout", true);
-    } finally {
-      busy = false;
-    }
-  }
 </script>
 
 <div class="screen">
@@ -195,71 +176,12 @@
     </section>
 
     <Bodyweight {say} />
-
-    <h2 class="cap history-h">History</h2>
-    {#if workouts.length}
-      <ol class="history">
-        {#each workouts as w (w.id)}
-          <li>
-            <a href="#/workouts/{w.id}">
-              <span class="date">
-                {new Date(w.performed_at).toLocaleDateString("en-GB", { weekday: "short" })}
-                <span>{new Date(w.performed_at).getDate()}</span>
-              </span>
-              <span class="what">
-                <span class="row-name">{name(w)}</span>
-                <span class="row-sub">
-                  {#if w.set_count}
-                    {fmtNames(w.exercises, 2)} · {w.set_count} {w.set_count === 1 ? "set" : "sets"}
-                  {:else}
-                    No sets logged
-                  {/if}
-                </span>
-              </span>
-              <span class="took">
-                {w.finished_at
-                  ? fmtSession(w.performed_at, w.finished_at)
-                  : w.id === inProgress?.id
-                    ? "now"
-                    : ""}
-              </span>
-            </a>
-            <button
-              type="button"
-              class="del"
-              aria-label="Delete {name(w)}, {fmtDay(w.performed_at)}"
-              onclick={() => (deleting = w)}
-            >
-              <svg viewBox="0 0 20 20" aria-hidden="true">
-                <path d="M3.5 5.5h13M8 5.5V3.5h4v2M5.5 5.5l.8 11h7.4l.8-11M8.5 8.5v5.5M11.5 8.5v5.5" />
-              </svg>
-            </button>
-          </li>
-        {/each}
-      </ol>
-    {:else}
-      <p class="sub none">No workouts yet. Your sessions will show up here.</p>
-    {/if}
   {/if}
 </div>
 
 <TabBar active="workouts" />
 <Toast bind:toast />
 
-<Sheet bind:open={() => deleting !== null, (v) => !v && (deleting = null)} title="Delete workout?">
-  {#if deleting}
-    {@const n = deleting.set_count}
-    <p class="ask">
-      This deletes “{name(deleting)}” from {fmtDay(deleting.performed_at)}{n
-        ? ` and all ${n} of its ${n === 1 ? "set" : "sets"}`
-        : ""}. It can't be undone.
-    </p>
-    <div class="two">
-      <Button onclick={() => (deleting = null)}>Keep it</Button>
-      <Button variant="ink" disabled={busy} onclick={() => deleting && removeWorkout(deleting)}>Delete</Button>
-    </div>
-  {/if}
-</Sheet>
 
 <style>
   .screen {
@@ -309,9 +231,6 @@
     border: 2.5px solid var(--ink);
     border-radius: var(--r);
     background: var(--paper-hi);
-  }
-  h2.cap {
-    margin: 0;
   }
   .sr-only {
     position: absolute;
@@ -365,8 +284,7 @@
     padding: 8px 0;
     border-top: 1.5px solid var(--rule);
   }
-  .rows li > div,
-  .what {
+  .rows li > div {
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -411,88 +329,5 @@
     display: flex;
     justify-content: center;
     margin-top: 6px;
-  }
-
-  h2.history-h {
-    margin: 24px 0 6px;
-  }
-  .history {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .history li {
-    display: flex;
-    align-items: stretch;
-    border-top: 1.5px solid var(--ink);
-  }
-  .history a {
-    flex: 1;
-    min-width: 0;
-    display: grid;
-    grid-template-columns: 48px minmax(0, 1fr) auto;
-    gap: 10px;
-    align-items: start;
-    min-height: 56px;
-    padding: 8px 0;
-    text-decoration: none;
-  }
-  .history a:active {
-    background: var(--paper-hi);
-  }
-  .date {
-    font-size: 12px;
-    font-weight: 700;
-    text-transform: uppercase;
-    line-height: 1.2;
-  }
-  .date span {
-    display: block;
-    font: 400 26px/1 var(--gothic);
-  }
-  .took {
-    font-size: 12px;
-    font-weight: 700;
-    text-transform: uppercase;
-    white-space: nowrap;
-  }
-  .del {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 44px;
-    margin-right: -10px;
-    border: 0;
-    border-radius: var(--r);
-    background: none;
-    color: var(--ink-2);
-    cursor: pointer;
-  }
-  .del:active {
-    background: var(--paper-hi);
-    color: var(--ink);
-  }
-  .del svg {
-    width: 20px;
-    height: 20px;
-  }
-  .del path {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.6;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .ask {
-    margin: 0 0 16px;
-    font-weight: 600;
-  }
-  .two {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-  }
-  .history .row-name {
-    font-size: 24px;
   }
 </style>

@@ -99,6 +99,14 @@ type Workout struct {
 // WorkoutSummary is a workout as listed in the history: the workout plus
 // how many sets it has and which exercises, in the order first logged.
 // Embedding keeps the JSON flat (the Workout fields plus these two).
+// WorkoutCursor is where a page of the workout list continues: the last
+// row shown. The next page holds the workouts before it (performed_at, then
+// id, both descending).
+type WorkoutCursor struct {
+	PerformedAt time.Time
+	ID          uuid.UUID
+}
+
 type WorkoutSummary struct {
 	Workout
 	SetCount  int      `json:"set_count"`
