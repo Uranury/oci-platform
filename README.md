@@ -154,7 +154,7 @@ exercise that isn't yours answers 404, the same as one that doesn't exist.
 | GET | `/workouts/{id}` | Bearer | A workout with its exercise list (`exercises`, in order, with any plan targets) and its sets |
 | PUT | `/workouts/{id}` | Bearer | Update name, notes, date |
 | DELETE | `/workouts/{id}` | Bearer | Delete a workout and its sets |
-| POST | `/workouts/{id}/finish` | Bearer | Record when the workout ended (once) and return it |
+| POST | `/workouts/{id}/finish` | Bearer | Record when the workout ended (once) and return it, with `records`: the all-time records it set (per exercise at most one: `set_id`, `kind` `weight`/`reps`/`duration`/`distance`, `gain`, and `at_kg` for a rep record), worked out only by the call that finishes it |
 | GET | `/workouts/{id}/previous` | Bearer | "Last time" for this workout: per exercise, the sets from the most recent earlier workout with it |
 | POST | `/workouts/{id}/save-as-template` | Bearer | Save the workout as a new template; optional `{"name"}` (defaults to the workout's) |
 | POST | `/workouts/{id}/exercises` | Bearer | Add an exercise to the workout's list before logging it (`{"exercise_id"}`, optional plan targets) |

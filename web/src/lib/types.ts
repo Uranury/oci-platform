@@ -108,6 +108,23 @@ export interface Previous {
   sets: WorkoutSet[];
 }
 
+// An all-time record a workout set, from finishing it (POST
+// /workouts/{id}/finish). gain is in the kind's unit: kg, reps, seconds or
+// metres; at_kg, on a rep record, the weight it was done at (0 for a
+// bodyweight-only set).
+export interface WorkoutRecord {
+  exercise_id: string;
+  set_id: string;
+  kind: "weight" | "reps" | "duration" | "distance";
+  gain: number;
+  at_kg?: number;
+}
+
+// The answer to finishing: the workout and its records.
+export interface FinishedWorkout extends Omit<Workout, "sets" | "exercises"> {
+  records: WorkoutRecord[];
+}
+
 export interface Option {
   value: string;
   label: string;

@@ -1,5 +1,5 @@
 import { fmtDuration, fmtWeight } from "./format";
-import type { Measure, Plan, SetBody, TrackingType, WorkoutSet } from "./types";
+import type { Measure, Plan, SetBody, TrackingType, WorkoutRecord, WorkoutSet } from "./types";
 
 export interface Field {
   key: Measure;
@@ -145,7 +145,12 @@ function compare(type: TrackingType, a: WorkoutSet, b: WorkoutSet): number {
 // last time": "82.5 kg × 8", "BW + 15 × 6", "1:30", "400 m". Null for no sets.
 export function topSet(type: TrackingType, sets: WorkoutSet[]): string | null {
   const s = best(type, sets);
-  if (!s) return null;
+  return s ? fmtSet(type, s) : null;
+}
+
+// One set as the recap writes it: "82.5 kg × 8", "BW + 15 × 6", "1:30 @ 10
+// kg", "400 m".
+export function fmtSet(type: TrackingType, s: WorkoutSet): string {
   const w = s.weight_kg != null && s.weight_kg > 0 ? fmtWeight(s.weight_kg) : null;
   switch (type) {
     case "weight_reps":
@@ -177,6 +182,22 @@ export function beatLastTime(type: TrackingType, today: WorkoutSet[], last: Work
     if (d > 0) return "+" + GAIN[key](d);
   }
   return null;
+}
+
+// What an all-time record beat, as the recap writes it beside its tag:
+// "+2.5 kg on best", "+1 rep at 97.5 kg", "+2 reps at bodyweight",
+// "+0:15 on best", "+20 m on best".
+export function fmtRecordGain(r: Pick<WorkoutRecord, "kind" | "gain" | "at_kg">): string {
+  switch (r.kind) {
+    case "weight":
+      return `+${GAIN.weight_kg(r.gain)} on best`;
+    case "reps":
+      return `+${GAIN.reps(r.gain)} at ${r.at_kg ? fmtWeight(r.at_kg) + " kg" : "bodyweight"}`;
+    case "duration":
+      return `+${GAIN.duration_seconds(r.gain)} on best`;
+    case "distance":
+      return `+${GAIN.distance_m(r.gain)} on best`;
+  }
 }
 
 const GAIN: Record<Measure, (d: number) => string> = {

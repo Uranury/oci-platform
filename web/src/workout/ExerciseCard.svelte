@@ -356,10 +356,15 @@
     text-transform: none;
   }
   /* Red: progress (DESIGN.md). Than last time only, never a record. */
+  /* Red on the paper is 3.9:1: enough only for large text (24px and up),
+     so the difference is a figure in the gothic, sitting on the line's
+     baseline without making the line taller. */
   .gain {
     margin-left: 6px;
     color: var(--red);
-    font-weight: 700;
+    font: 400 24px/0 var(--gothic);
+    letter-spacing: 0.01em;
+    text-transform: uppercase;
     white-space: nowrap;
   }
   .gain.fresh {

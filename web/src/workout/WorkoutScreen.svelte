@@ -3,16 +3,18 @@
   import { api, ApiError } from "../lib/api";
   import { flash } from "../lib/flash";
   import { code, fmtClock, fmtDay, fmtSession, toLocalInput } from "../lib/format";
-  import { chip, topSet } from "../lib/sets";
+  import { chip, fmtRecordGain, fmtSet, topSet } from "../lib/sets";
   import type {
     Exercise,
     ExerciseOptions,
+    FinishedWorkout,
     Plan,
     Previous,
     SetBody,
     Template,
     TrackingType,
     Workout,
+    WorkoutRecord,
     WorkoutSet,
   } from "../lib/types";
   import { cueLog, setSound, soundOn, unlock } from "../lib/sound";
@@ -46,7 +48,8 @@
   let naming = $state(false);
   let templateName = $state("");
   let busy = $state(false);
-  let finished = $state<{ message: string } | null>(null); // the finish card is up
+  // The finish card is up, with the records finishing found, by exercise.
+  let finished = $state<{ message: string; records: Map<string, WorkoutRecord> } | null>(null);
   let sound = $state(soundOn());
 
   let toastSeq = 0;
@@ -105,6 +108,14 @@
     plan: Plan | null;
     sets: WorkoutSet[];
     unavailable: boolean;
+  }
+
+  // A card's record for the recap, if finishing found one: the record set as
+  // written everywhere else and what it beat.
+  function recordOf(c: Card): { set: string; gain: string } | undefined {
+    const r = finished?.records.get(c.exId);
+    const s = r && c.sets.find((x) => x.id === r.set_id);
+    return r && s ? { set: fmtSet(c.type, s), gain: fmtRecordGain(r) } : undefined;
   }
 
   // The workout's own exercise list, in its saved order, each with its sets.
@@ -543,7 +554,7 @@
     busy = true;
     try {
       const first = !workout.finished_at;
-      const done = await api<Workout>("POST", `/workouts/${id}/finish`);
+      const done = await api<FinishedWorkout>("POST", `/workouts/${id}/finish`);
       const n = workout.sets.length;
       const message =
         `Workout saved · ${n} set${n === 1 ? "" : "s"}` +
@@ -551,7 +562,7 @@
       workout = { ...workout, finished_at: done.finished_at };
       // The first finish gets its moment; "Done" on a finished one just leaves.
       if (first && done.finished_at) {
-        finished = { message };
+        finished = { message, records: new Map(done.records.map((r) => [r.exercise_id, r])) };
       } else {
         flash(message);
         location.hash = "#/";
@@ -758,7 +769,7 @@
     started={workout.performed_at}
     finished={workout.finished_at}
     route={cards.flatMap((c, i) =>
-      c.sets.length ? [{ code: code(i), name: c.name, top: topSet(c.type, c.sets) ?? "" }] : [],
+      c.sets.length ? [{ code: code(i), name: c.name, top: topSet(c.type, c.sets) ?? "", record: recordOf(c) }] : [],
     )}
     sets={workout.sets}
     ondone={() => {

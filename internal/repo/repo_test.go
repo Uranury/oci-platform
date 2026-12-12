@@ -3,6 +3,7 @@ package repo_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -417,5 +418,94 @@ func TestExerciseHistory(t *testing.T) {
 			t.Errorf("workout %d: sets %v kg x %d, %d; want %v kg x 5 then 4 (logged order)",
 				i, *p.Sets[0].WeightKg, *p.Sets[0].Reps, *p.Sets[1].Reps, wantKg)
 		}
+	}
+}
+
+// Bests before a workout, per tracking type: the most reps at each weight
+// (bodyweight reps: the added weight, 0 without), the longest duration, the
+// furthest distance. Sets from the workout itself, from
+// workouts dated after it, from other users and of exercises not on its
+// list don't count.
+func TestListBests(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := testdb.New(t)
+	alice, bob := testdb.User(t, pool), testdb.User(t, pool)
+	bench := testdb.SystemExercise(t, pool, "bench-press")
+	squat := testdb.SystemExercise(t, pool, "back-squat")
+	pullup := testdb.SystemExercise(t, pool, "pull-up")
+	plank := testdb.SystemExercise(t, pool, "plank")
+	carry := testdb.SystemExercise(t, pool, "farmers-carry")
+	sets, list := repo.NewWorkoutSet(pool), repo.NewWorkoutExercise(pool)
+	now := time.Now()
+	log := func(workoutID, exerciseID uuid.UUID, s models.WorkoutSet) {
+		t.Helper()
+		s.WorkoutID, s.ExerciseID = workoutID, exerciseID
+		if err := sets.Create(ctx, &s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := func(v int) *int { return &v }
+	f := func(v float64) *float64 { return &v }
+
+	old := testdb.Workout(t, pool, alice, now.Add(-72*time.Hour))
+	testdb.Set(t, pool, old.ID, bench.ID, 100, 5)
+	testdb.Set(t, pool, old.ID, bench.ID, 100, 3) // fewer reps at the same weight
+	testdb.Set(t, pool, old.ID, bench.ID, 90, 8)
+	testdb.Set(t, pool, old.ID, squat.ID, 140, 5) // not on today's list
+	log(old.ID, pullup.ID, models.WorkoutSet{Reps: n(10)})
+	log(old.ID, pullup.ID, models.WorkoutSet{Reps: n(6), WeightKg: f(10)})
+	log(old.ID, plank.ID, models.WorkoutSet{DurationSeconds: n(60)})
+	log(old.ID, plank.ID, models.WorkoutSet{DurationSeconds: n(90)})
+	log(old.ID, carry.ID, models.WorkoutSet{DistanceM: f(40), WeightKg: f(32)})
+
+	today := testdb.Workout(t, pool, alice, now)
+	for _, e := range []uuid.UUID{bench.ID, pullup.ID, plank.ID, carry.ID} {
+		if err := list.Append(ctx, today.ID, e, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testdb.Set(t, pool, today.ID, bench.ID, 120, 5) // the workout itself
+	later := testdb.Workout(t, pool, alice, now.Add(24*time.Hour))
+	testdb.Set(t, pool, later.ID, bench.ID, 200, 1) // dated after it
+	bobs := testdb.Workout(t, pool, bob, now.Add(-time.Hour))
+	testdb.Set(t, pool, bobs.ID, bench.ID, 300, 1) // someone else's
+
+	got, err := sets.ListBests(ctx, alice, today.ID, today.PerformedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[uuid.UUID]models.ExerciseBests{}
+	for _, b := range got {
+		by[b.ExerciseID] = b
+	}
+	if len(by) != 4 {
+		t.Fatalf("got bests for %d exercises, want 4 (not the squat): %+v", len(by), got)
+	}
+	weights := func(id uuid.UUID) string { return fmt.Sprint(by[id].ByWeight) }
+	if r := weights(bench.ID); r != "[{90 8} {100 5}]" {
+		t.Errorf("bench by weight = %s, want [{90 8} {100 5}]", r)
+	}
+	if r := weights(pullup.ID); r != "[{0 10} {10 6}]" {
+		t.Errorf("pull-up by weight = %s, want [{0 10} {10 6}]", r)
+	}
+	if b := by[plank.ID]; b.DurationSeconds != 90 || len(b.ByWeight) != 0 {
+		t.Errorf("plank = %+v, want 90 s and no rep rows", b)
+	}
+	if b := by[carry.ID]; b.DistanceM != 40 || b.DurationSeconds != 0 {
+		t.Errorf("carry = %+v, want 40 m", b)
+	}
+	if b := by[bench.ID]; b.DurationSeconds != 0 || b.DistanceM != 0 {
+		t.Errorf("bench = %+v, want no duration or distance", b)
+	}
+
+	// A workout with nothing before it has no bests: an empty list, not null.
+	first := testdb.Workout(t, pool, alice, now.Add(-30*24*time.Hour))
+	if err := list.Append(ctx, first.ID, bench.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err = sets.ListBests(ctx, alice, first.ID, first.PerformedAt)
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("first workout: %+v, %v; want [] and no error", got, err)
 	}
 }

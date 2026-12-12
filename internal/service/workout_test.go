@@ -43,6 +43,18 @@ func (f fakeWorkouts) Delete(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// fakeSets answers what finishing asks for: no sets, no bests. Any other
+// method panics (the embedded interface is nil).
+type fakeSets struct{ repo.WorkoutSet }
+
+func (fakeSets) ListByWorkout(context.Context, uuid.UUID) ([]models.WorkoutSet, error) {
+	return nil, nil
+}
+
+func (fakeSets) ListBests(context.Context, uuid.UUID, uuid.UUID, time.Time) ([]models.ExerciseBests, error) {
+	return nil, nil
+}
+
 func newWorkout(t *testing.T, store fakeWorkouts, userID uuid.UUID, performedAt time.Time, finishedAt *time.Time) uuid.UUID {
 	t.Helper()
 	w := &models.Workout{UserID: userID, PerformedAt: performedAt, FinishedAt: finishedAt}
@@ -73,7 +85,7 @@ func TestFinishWorkout(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			store := fakeWorkouts{}
-			svc := NewWorkoutService(nil, nil, store, nil, nil)
+			svc := NewWorkoutService(nil, nil, store, fakeSets{}, nil)
 			id := newWorkout(t, store, user, tc.performedAt, tc.finishedAt)
 
 			w, err := svc.FinishWorkout(ctx, user, id)
