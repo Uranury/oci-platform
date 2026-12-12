@@ -41,6 +41,16 @@ func TestBodyweight(t *testing.T) {
 		t.Fatalf("limit=1: %+v", list)
 	}
 
+	// The next page continues before the last day shown.
+	alice.must(http.StatusOK, "GET", "/bodyweight?limit=1&before="+today, nil, &list)
+	if len(list) != 1 || list[0].Day != "2026-01-10" {
+		t.Fatalf("before=today: %+v", list)
+	}
+	alice.must(http.StatusOK, "GET", "/bodyweight?before=2026-01-10", nil, &list)
+	if len(list) != 0 {
+		t.Fatalf("before the first day: %+v", list)
+	}
+
 	for _, tc := range []struct {
 		path string
 		body any
@@ -57,7 +67,7 @@ func TestBodyweight(t *testing.T) {
 			t.Errorf("PUT %s %v: got %d %s, want 400", tc.path, tc.body, code, resp)
 		}
 	}
-	for _, q := range []string{"limit=0x", "limit=-1", "limit=5000"} {
+	for _, q := range []string{"limit=0x", "limit=-1", "limit=5000", "before=yesterday", "before=2026-02-30"} {
 		if code, _ := alice.do("GET", "/bodyweight?"+q, nil); code != http.StatusBadRequest {
 			t.Errorf("GET ?%s: got %d, want 400", q, code)
 		}

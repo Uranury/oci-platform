@@ -290,7 +290,7 @@ func TestWorkoutListSummaries(t *testing.T) {
 	bobs := testdb.Workout(t, pool, bob, now.Add(-time.Hour))
 	testdb.Set(t, pool, bobs.ID, bench.ID, 200, 1)
 
-	got, err := repo.NewWorkout(pool).ListByUser(ctx, alice)
+	got, err := repo.NewWorkout(pool).ListByUser(ctx, alice, nil, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,6 +310,72 @@ func TestWorkoutListSummaries(t *testing.T) {
 	want := []string{squat.Name, bench.Name}
 	if len(got[1].Exercises) != 2 || got[1].Exercises[0] != want[0] || got[1].Exercises[1] != want[1] {
 		t.Errorf("exercises %v, want %v", got[1].Exercises, want)
+	}
+}
+
+// Paging by cursor walks every workout once, newest first, also through
+// workouts started at the same instant (id breaks the tie), and a workout
+// deleted between pages doesn't shift the next one.
+func TestWorkoutListPages(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := testdb.New(t)
+	alice, bob := testdb.User(t, pool), testdb.User(t, pool)
+	workouts := repo.NewWorkout(pool)
+	base := time.Now().Truncate(time.Second)
+
+	var all []uuid.UUID
+	for _, at := range []time.Duration{0, -time.Hour, -time.Hour, -time.Hour, -2 * time.Hour, -3 * time.Hour} {
+		all = append(all, testdb.Workout(t, pool, alice, base.Add(at)).ID)
+	}
+	testdb.Workout(t, pool, bob, base.Add(-90*time.Minute))
+	// Expected order: performed_at descending, then id descending.
+	want, err := workouts.ListByUser(ctx, alice, nil, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(want) != len(all) {
+		t.Fatalf("got %d workouts, want %d", len(want), len(all))
+	}
+	for i := 1; i < len(want); i++ {
+		a, b := want[i-1], want[i]
+		if a.PerformedAt.Before(b.PerformedAt) || (a.PerformedAt.Equal(b.PerformedAt) && a.ID.String() < b.ID.String()) {
+			t.Fatalf("not newest first, id descending: %v then %v", a, b)
+		}
+	}
+
+	var seen []uuid.UUID
+	var before *models.WorkoutCursor
+	for page := 0; ; page++ {
+		got, err := workouts.ListByUser(ctx, alice, before, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) == 0 {
+			break
+		}
+		if page > len(all) {
+			t.Fatal("paging doesn't end")
+		}
+		for _, w := range got {
+			seen = append(seen, w.ID)
+		}
+		last := got[len(got)-1]
+		before = &models.WorkoutCursor{PerformedAt: last.PerformedAt, ID: last.ID}
+		if page == 0 {
+			// Delete the first page's newest: the cursor doesn't move.
+			if err := workouts.Delete(ctx, got[0].ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("paged %d workouts, want %d (one deleted after the first page was read)", len(seen), len(want))
+	}
+	for i := range want {
+		if seen[i] != want[i].ID {
+			t.Fatalf("page order differs at %d: got %s, want %s", i, seen[i], want[i].ID)
+		}
 	}
 }
 

@@ -46,7 +46,7 @@
     position: fixed;
     left: 12px;
     right: 12px;
-    bottom: calc(66px + env(safe-area-inset-bottom));
+    bottom: calc(74px + env(safe-area-inset-bottom));
     z-index: 30;
     display: flex;
     justify-content: center;

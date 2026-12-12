@@ -32,18 +32,21 @@ func (q *Queries) DeleteBodyweight(ctx context.Context, arg DeleteBodyweightPara
 const listBodyweights = `-- name: ListBodyweights :many
 SELECT user_id, day, weight_kg, created_at, updated_at FROM bodyweights
 WHERE user_id = $1
+    AND ($2::date IS NULL OR day < $2::date)
 ORDER BY day DESC
-LIMIT $2
+LIMIT $3
 `
 
 type ListBodyweightsParams struct {
-	UserID  uuid.UUID
-	MaxRows int32
+	UserID    uuid.UUID
+	BeforeDay *time.Time
+	MaxRows   int32
 }
 
-// Newest day first.
+// Newest day first. Paged by cursor: the next page passes the last day
+// shown as before_day (NULL for the first page); a day is unique per user.
 func (q *Queries) ListBodyweights(ctx context.Context, arg ListBodyweightsParams) ([]Bodyweight, error) {
-	rows, err := q.db.Query(ctx, listBodyweights, arg.UserID, arg.MaxRows)
+	rows, err := q.db.Query(ctx, listBodyweights, arg.UserID, arg.BeforeDay, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}

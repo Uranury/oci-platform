@@ -7,6 +7,7 @@ import HomeScreen from "./home/HomeScreen.svelte";
 import { store } from "./lib/api";
 import { go, leaveGuard, setLeaveGuard } from "./lib/nav";
 import LoginScreen from "./login/LoginScreen.svelte";
+import ProgressScreen from "./progress/ProgressScreen.svelte";
 import "./styles/catalog.css";
 import TemplateEditor from "./templates/TemplateEditor.svelte";
 import TemplateScreen from "./templates/TemplateScreen.svelte";
@@ -24,6 +25,8 @@ function screenFor(hash: string): [Component<any>, Record<string, unknown>] | nu
   if (hash === "#/login") return [LoginScreen, {}];
   if (hash === "#/privacy") return [PrivacyScreen, {}];
   if (hash === "#/exercises") return [ExercisesScreen, {}];
+  if (hash === "#/progress") return [ProgressScreen, { view: "workouts" }];
+  if (hash === "#/progress/bodyweight") return [ProgressScreen, { view: "bodyweight" }];
   if (hash === "#/templates") return [TemplatesScreen, {}];
   if (hash === "#/templates/new") return [TemplateEditor, { id: null }];
   if ((m = hash.match(new RegExp(`^#/templates/(${UUID})$`)))) return [TemplateScreen, { id: m[1] }];

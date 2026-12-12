@@ -270,8 +270,8 @@ func TestServerErrorsAreLogged(t *testing.T) {
 	pool.Close() // every query now fails
 
 	for _, path := range []string{
-		"/workouts",         // handler answers the 500 itself
-		"/workouts/" + w.ID, // 500 from handleErrors' fallback
+		"/workouts",         // 500 from handleErrors' fallback
+		"/workouts/" + w.ID, // the same, for one workout
 	} {
 		logs.Reset()
 		code, body := alice.do("GET", path, nil)

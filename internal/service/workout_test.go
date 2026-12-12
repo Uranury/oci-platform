@@ -29,7 +29,7 @@ func (f fakeWorkouts) GetByID(_ context.Context, id uuid.UUID) (*models.Workout,
 	return &w, nil
 }
 
-func (f fakeWorkouts) ListByUser(context.Context, uuid.UUID) ([]models.WorkoutSummary, error) {
+func (f fakeWorkouts) ListByUser(context.Context, uuid.UUID, *models.WorkoutCursor, int) ([]models.WorkoutSummary, error) {
 	return nil, nil
 }
 
