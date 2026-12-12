@@ -255,6 +255,22 @@ reaches into them and no credentials leave the laptop.
   migration is the exception: the database stays marked dirty and the API
   stays down until `schema_migrations` is reset by hand
   ([`migrations/README.md`](../migrations/README.md), gap 2 and its runbook).
+- **Which release runs:** on mainapp (or staging-app), as the API's
+  rootless account (plain `sudo podman` looks at root's containers):
+
+  ```
+  cd /
+  sudo -u tsis1linux env XDG_RUNTIME_DIR=/run/user/$(id -u tsis1linux) \
+    podman inspect tsis1linux --format '{{ index .Config.Labels "org.opencontainers.image.version" }}'
+  ```
+
+  It prints the release, e.g. `v1.43.0`. What production *should* run,
+  from the laptop: the same label on the registry's `stable`
+  (`docker buildx imagetools inspect ghcr.io/uranury/oci-platform:stable
+  --format '{{ index (index .Image "linux/arm64").Config.Labels "org.opencontainers.image.version" }}'`).
+  If they differ, a release was rolled back or pinned, or the timer
+  hasn't run yet (up to 15 minutes): the auto-update journal above says
+  which.
 - **Checks:** `--tags verify` passes when the unit follows the expected tag
   with the timer on and `podman auto-update --dry-run` has nothing pending,
   or when it is pinned to a release with the timer off (it says so).
