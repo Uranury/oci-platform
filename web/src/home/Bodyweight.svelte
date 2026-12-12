@@ -12,8 +12,11 @@
   // to log today's (prefilled with the last one, so usually a tap or two on
   // the stepper and Save) or fix an earlier day's.
 
-  // How many recent entries the sheet lists.
+  // How many entries the sheet lists at first, and how many more each
+  // "Show older" adds (up to the API's cap, about three years of days).
   const SHOWN = 7;
+  const PAGE = 30;
+  const MAX = 1000;
 
   let { say }: { say: (text: string, error?: boolean) => void } = $props();
 
@@ -24,20 +27,56 @@
   let warning = $state<string | null>(null);
   let problem = $state<string | null>(null);
   let busy = $state(false);
+  let shown = $state(SHOWN);
+  let more = $state(false); // older entries exist past `shown`
+  let loading = $state(false);
+  let form = $state<HTMLFormElement>();
 
   const today = ymd(new Date());
   const latest = $derived(entries?.[0] ?? null);
   const change = $derived(entries ? fmtChange(entries) : null);
   const existing = $derived(entries?.find((e) => e.day === day) ?? null);
 
+  // Asks for one past `shown` to learn whether there are older ones.
+  async function fetchShown() {
+    const list = await api<BodyweightEntry[]>("GET", "/bodyweight?limit=" + Math.min(shown + 1, MAX));
+    more = list.length > shown;
+    return list.slice(0, shown);
+  }
+
   async function load() {
     try {
-      entries = await api<BodyweightEntry[]>("GET", "/bodyweight?limit=" + SHOWN);
+      entries = await fetchShown();
     } catch {
       entries = null; // the line just stays away; workouts matter more here
     }
   }
   load();
+
+  async function older() {
+    const before = shown;
+    shown = Math.min(shown + PAGE, MAX);
+    loading = true;
+    try {
+      entries = await fetchShown();
+    } catch (e) {
+      shown = before;
+      problem = e instanceof Error ? e.message : "Couldn't load older weigh-ins";
+    } finally {
+      loading = false;
+    }
+  }
+
+  // The list grouped by calendar month, newest first.
+  const months = $derived.by(() => {
+    const out: { label: string; days: BodyweightEntry[] }[] = [];
+    for (const e of entries ?? []) {
+      const label = fromYmd(e.day).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+      if (out.at(-1)?.label === label) out.at(-1)!.days.push(e);
+      else out.push({ label, days: [e] });
+    }
+    return out;
+  });
 
   function pick(d: string) {
     day = d;
@@ -45,7 +84,23 @@
     warning = problem = null;
   }
 
+  // Picking a day far down a long list scrolls the sheet back to its top,
+  // where the form now holds that day.
+  function pickFromList(d: string) {
+    pick(d);
+    let el = form?.parentElement ?? null;
+    while (el && el.scrollHeight <= el.clientHeight) el = el.parentElement;
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el?.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+  }
+
   function show() {
+    if (entries && shown > SHOWN) {
+      // Each opening starts at the recent few again.
+      more ||= entries.length > SHOWN;
+      entries = entries.slice(0, SHOWN);
+      shown = SHOWN;
+    }
     pick(today);
     open = true;
   }
@@ -69,9 +124,11 @@
     busy = true;
     try {
       const saved = await api<BodyweightEntry>("PUT", `/bodyweight/${day}`, { weight_kg: value });
-      entries = [saved, ...(entries ?? []).filter((e) => e.day !== saved.day)]
-        .sort((a, b) => b.day.localeCompare(a.day))
-        .slice(0, SHOWN);
+      const merged = [saved, ...(entries ?? []).filter((e) => e.day !== saved.day)].sort((a, b) =>
+        b.day.localeCompare(a.day),
+      );
+      more ||= merged.length > shown;
+      entries = merged.slice(0, shown);
       open = false;
       say(`Logged ${fmtWeight(saved.weight_kg)} kg${saved.day === today ? "" : " for " + fmtDay(saved.day + "T00:00")}`);
     } catch (e) {
@@ -122,6 +179,7 @@
 
 <Sheet bind:open title="Bodyweight">
   <form
+    bind:this={form}
     onsubmit={(e) => {
       e.preventDefault();
       save();
@@ -153,20 +211,6 @@
     {/if}
   </form>
 
-  {#if entries?.length}
-    <h3 class="cap recent-h">Recent</h3>
-    <ol class="recent">
-      {#each entries as e (e.day)}
-        <li>
-          <button type="button" class:on={e.day === day} aria-pressed={e.day === day} onclick={() => pick(e.day)}>
-            <span>{e.day === today ? "Today" : fmtDay(e.day + "T00:00")}</span>
-            <b>{fmtWeight(e.weight_kg)} kg</b>
-          </button>
-        </li>
-      {/each}
-    </ol>
-  {/if}
-
   {#if existing}
     <div class="del">
       <Button variant="danger" disabled={busy} onclick={remove}>
@@ -174,6 +218,28 @@
       </Button>
     </div>
   {/if}
+
+  {#each months as m (m.label)}
+    <section class="month" aria-label={m.label}>
+      <h3 class="cap recent-h">{m.label}</h3>
+      <ol class="recent">
+        {#each m.days as e (e.day)}
+          <li>
+            <button type="button" class:on={e.day === day} aria-pressed={e.day === day} onclick={() => pickFromList(e.day)}>
+              <span>{e.day === today ? "Today" : fmtDay(e.day + "T00:00")}</span>
+              <b>{fmtWeight(e.weight_kg)} kg</b>
+            </button>
+          </li>
+        {/each}
+      </ol>
+    </section>
+  {/each}
+  {#if more}
+    <div class="older">
+      <Button size="sm" disabled={loading} onclick={older}>{loading ? "Loading…" : "Show older"}</Button>
+    </div>
+  {/if}
+
 </Sheet>
 
 <style>
@@ -270,6 +336,11 @@
   .recent button.on {
     background: var(--paper-hi);
     color: var(--ink);
+  }
+  .older {
+    display: flex;
+    justify-content: center;
+    margin-top: 14px;
   }
   .del {
     display: flex;
