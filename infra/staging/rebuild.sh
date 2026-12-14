@@ -195,9 +195,16 @@ if [ -n "$(tf state list 2>/dev/null)" ] && ! $yes; then
   [ "$answer" = staging ] || die "cancelled"
 fi
 
-# Remembered before the destroy, to drop its host key afterwards.
-old_app_ip=$(tf output -raw app_public_ip 2>/dev/null || true)
-compartment=$(tf output -raw compartment_id 2>/dev/null || true)
+# Remembered before the destroy, to drop its host key afterwards. Only read
+# from a state that holds something: from an empty one, `tofu output` prints
+# a "No outputs found" warning on stdout, which would be taken for a value
+# (and the boot volume wait below has nothing to wait for anyway).
+old_app_ip=
+compartment=
+if [ -n "$(tf state list 2>/dev/null)" ]; then
+  old_app_ip=$(tf output -raw app_public_ip 2>/dev/null || true)
+  compartment=$(tf output -raw compartment_id 2>/dev/null || true)
+fi
 
 step "tofu destroy"
 tf destroy -auto-approve -input=false
