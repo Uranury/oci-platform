@@ -174,10 +174,11 @@ For each run:
 
 ## Migrating mainapp from the native API
 
-Production's mainapp still runs the native API (a system unit and a binary
-under `/opt/tsis1linux`, from the roles at `83782e3`), and `native_guard`
-keeps `site.yml` off it. `migrate-native.yml` converts it in place; the VM is
-never recreated. Rehearse on a native-built staging pair first.
+Done on production on 2026-12-09, except the cleanup in step 4; the rest is
+kept as a record. `migrate-native.yml` converted mainapp in place, without
+recreating the VM, from the native API (a system unit and a binary under
+`/opt/tsis1linux`, from the roles at `83782e3`) to the container. Deploy
+production from `master`, never from those old roles.
 
 1. `git fetch --tags`; the newest `v*` tag is what gets deployed, pinned (or
    pass `-e deploy_release_tag=…`). Step 3's `site.yml` then follows
@@ -366,11 +367,9 @@ ssh mainapp sudo systemctl --user --machine=tsis1linux-backup@ start tsis1linux-
   The nightly local dump is a cron job of `postgres`.
 - **The native API.** `native_guard` stops the app play on a mainapp that
   still has the native API (`/etc/systemd/system/tsis1linux.service` or
-  `/opt/tsis1linux/current`): two APIs would fight for port 8080. Today's
-  mainapp is still native: until `migrate-native.yml` has moved it aside (see
-  "Migrating mainapp from the native API"), run the app play against
-  production from the last commit before the Podman roles (`83782e3`), e.g.
-  in a worktree. main-db already matches this
+  `/opt/tsis1linux/current`): two APIs would fight for port 8080.
+  Production's mainapp was converted on 2026-12-09 (see "Migrating mainapp
+  from the native API"), so it passes. main-db already matches this
   playbook's db play; run that with `--check --diff` first (it replaces the
   package's `pg_hba.conf` with the three rules above).
 - **Off-site backups.** main-db has no public IP, and this tenancy allows no
