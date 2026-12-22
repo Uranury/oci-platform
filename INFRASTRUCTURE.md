@@ -177,6 +177,7 @@ Needs `tofu`, `ansible-playbook`, the `oci` CLI, the admin SSH keys named in
 | Secrets | Ansible vault | Generated per environment, on the operator's machine |
 | Teardown | Protected (`prevent_destroy` on IP, bucket, tags) | `tofu destroy` removes everything it created |
 
-Production still runs the older native API. Its database already matches
-this setup (PostgreSQL from Ubuntu's package); the API moves to the container
-in place, without recreating the VM (`ansible/migrate-native.yml`).
+Both run the same setup: the API in a rootless Podman container and PostgreSQL
+from Ubuntu's package. Production's API was native until 2026-12-09, when it
+moved to the container in place, without recreating the VM
+(`ansible/migrate-native.yml`).
